@@ -10,7 +10,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 
 FEED = "https://raw.githubusercontent.com/ZhuLinsen/alphasift/track-record/site/days"
@@ -127,14 +127,16 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking):
     rows.sort(key=lambda r: (not r["changed"], not bool(r["hits"]), -(r.get("score") or 0)))
     cards = [dict(p, analysis=analyses.get(p["code"], {})) for p in picks]
     template_dir = Path(__file__).resolve().parents[2] / "templates"
-    template = Environment(loader=FileSystemLoader(template_dir), autoescape=True).get_template("watchlist_digest.html")
-    html = template.render(day=day, watch=rows, picks=cards, notes=notes, tracking=tracking,
-                           labels=STRATEGIES, has_prior=bool(previous),
-                           models=sorted({r["model"] for r in analyses.values() if r.get("model")}),
-                           source=f"https://github.com/ZhuLinsen/alphasift/blob/track-record/site/days/{day}.json")
+    env = Environment(loader=FileSystemLoader(template_dir), autoescape=select_autoescape(["html"]))
+    context = dict(day=day, watch=rows, picks=cards, notes=notes, tracking=tracking,
+                   labels=STRATEGIES, has_prior=bool(previous),
+                   models=sorted({r["model"] for r in analyses.values() if r.get("model")}),
+                   source=f"https://github.com/ZhuLinsen/alphasift/blob/track-record/site/days/{day}.json")
     output = Path("reports") / f"watchlist-{day}.html"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(html, encoding="utf-8")
+    for ext in ("html", "txt"):
+        body = env.get_template(f"watchlist_digest.{ext}").render(**context)
+        output.with_suffix(f".{ext}").write_text(body.rstrip() + "\n", encoding="utf-8")
     return output
 
 

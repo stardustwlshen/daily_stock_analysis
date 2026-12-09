@@ -2,7 +2,16 @@
 
 ## 自选与发现日报预览
 
-在 Actions 的“每日股票分析”中选预览分支和 `watchlist-discovery`。运行完成后下载同名 artifact 中的独立 HTML。本地入口为 `python -m src.core.watchlist_digest`，读取现有自选与模型配置。
+在 Actions 的“每日股票分析”中选预览分支和 `watchlist-discovery`。同名 artifact 同时包含 HTML 报告和可直接在飞书阅读的纯文本正文。本地入口为 `python -m src.core.watchlist_digest`，读取现有自选与模型配置。
+
+飞书正文逐只列出收盘行情、判断、风险和下个交易日的观察条件。新候选附规则排名、筛选范围及复核结果。手动投递使用已登录的 `lark-cli` 机器人，将当期产物放进同一目录后运行对应命令。
+
+```bash
+python scripts/send_watchlist_feishu.py --date YYYY-MM-DD --directory reports --user-id "$STOCK_READER_OPEN_ID"
+python scripts/send_watchlist_feishu.py --date YYYY-MM-DD --directory reports --group-id "$STOCK_REPORT_GROUP_ID"
+```
+
+私聊发送完整消息正文。正式启用群投递时，指定接收群，脚本通过飞书读取会话类型后把 HTML 发到该群。以相同内容和收件人重试使用相同的消息幂等键。预览工作流只生成产物，以上两种投递均需显式执行。
 
 日报按最近已收盘的上海交易日，从 AlphaSift 同日公开的 A 股纯规则榜读取稳健价值和放量突破两组名单，每组按原排名至多新增一只。自选命中只做标记，近五个交易日推过的股票避开；历史和同日重跑按交易日、代码及选股 run ID 对齐。榜单缺失、日期不符或单项降级时会标出，继续分析自选。个股复核共用一次去重后的现有分析流程，预览不推送外部消息。报告列明名单的发布日期、策略和数据来源。
 

@@ -497,7 +497,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: watchlist-discovery-${{ github.run_number }}
-          path: reports/watchlist-*.html
+          path: |
+            reports/watchlist-*.html
+            reports/watchlist-*.txt
           if-no-files-found: error
           retention-days: 30
       

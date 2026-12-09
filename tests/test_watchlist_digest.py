@@ -49,3 +49,48 @@ def test_missing_result_and_html_escaping(tmp_path, monkeypatch):
     html = path.read_text()
     assert "&lt;unsafe&gt;" in html and "<unsafe>" not in html
     assert "个股解读未完成" in html and "首份日报" in html
+    body = path.with_suffix(".txt").read_text()
+    assert "<unsafe>" in body and "000002" in body and "数据待补" in body
+    assert "本期没有新增候选" in body
+
+
+def test_inline_issue_includes_watch_condition_and_candidate_evidence(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    analyses = {"000001": dict(code="000001", name="自选甲", valid=True, price=11.0, change=-0.5,
+                               advice="观察", thesis="成交缩量", watch="核对成交量", risk="波动加大")}
+    picks, hits, notes = select_candidates([ranking("quality_value", "000001", "000002")], DAY,
+                                          ["000001"], set())
+    path = write_report(DAY, ["000001"], analyses, {}, picks, hits, notes, [])
+    body = path.with_suffix(".txt").read_text()
+    assert all(s in body for s in ("自选甲（000001）", "1 只下跌", "11.00 元", "-0.50%",
+                                   "成交缩量", "波动加大", "核对成交量", "入选稳健价值榜",
+                                   "000002", "稳健价值第 2 名", "5000 只中有 10 只", "个股复核待补"))
+
+
+def test_deliver_private_text_and_formal_group_file(tmp_path, monkeypatch):
+    import subprocess
+    from datetime import date
+    from scripts.send_watchlist_feishu import deliver, text_parts
+    import pytest
+
+    calls = []
+    mode = "p2p"
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, '{"data":{"chat_mode":"' + mode + '"}}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    date_ = date.fromisoformat(DAY)
+    (tmp_path / f"watchlist-{DAY}.txt").write_text("完整正文")
+    (tmp_path / f"watchlist-{DAY}.html").write_text("<html>report</html>")
+    deliver(date_, tmp_path, user_id="reader")
+    assert len(calls) == 1 and "--text" in calls[0][0] and calls[0][1]["input"] == "完整正文"
+    assert "--file" not in calls[0][0]
+    with pytest.raises(ValueError, match="飞书群"):
+        deliver(date_, tmp_path, group_id="private-chat")
+    assert len(calls) == 2 and "get" in calls[-1][0]
+    mode = "group"
+    deliver(date_, tmp_path, group_id="approved-group")
+    assert "--chat-id" in calls[-1][0] and "--file" in calls[-1][0] and calls[-1][1]["cwd"] == tmp_path
+    assert list(text_parts("甲乙\n丙丁", limit=7)) == ["甲乙\n", "丙丁"]

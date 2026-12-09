@@ -1,0 +1,28 @@
+A 股收盘观察｜{{ day }}
+{{ watch|length }} 只自选 · {{ picks|length }} 只新候选
+{% set quotes = watch|selectattr('change', 'number')|list %}{% if quotes %}有涨跌数据的 {{ quotes|length }} 只自选中，{{ quotes|selectattr('change', 'gt', 0)|list|length }} 只上涨、{{ quotes|selectattr('change', 'lt', 0)|list|length }} 只下跌、{{ quotes|selectattr('change', 'eq', 0)|list|length }} 只持平。
+{% endif %}
+
+我的自选
+{% for s in watch %}
+{{ s.name }}（{{ s.code }}）{% if s.price is number %} {{ '%.2f'|format(s.price) }} 元{% endif %}{% if s.change is number %}，{{ '%+.2f%%'|format(s.change) }}{% endif %}{% if s.valid and s.advice %}｜{{ s.advice }}{% endif %}{% if s.changed %}（上期为{{ s.previous }}）{% endif %}{% if s.hits %} · 入选{{ s.hits|join('、') }}榜{% endif %}
+{% if s.valid %}{{ s.thesis or '本期判断待补。' }}
+{% if s.risk %}风险：{{ s.risk }}
+{% endif %}下个交易日：{{ s.watch or '暂无可核实的观察条件。' }}
+{% else %}本期个股解读未完成。
+{% endif %}{% else %}当前自选名单为空。
+{% endfor %}
+今日发现
+{% for note in notes %}{{ note }}
+{% endfor %}{% for p in picks %}
+{{ p.name }}（{{ p.code }}）｜{{ labels[p.strategy] }}第 {{ p.rank }} 名{% if p.price is number %}，收盘 {{ '%.2f'|format(p.price) }} 元{% endif %}
+{% if p.pool is number and p.eligible is number %}{{ p.pool }} 只中有 {{ p.eligible }} 只通过筛选。{% endif %}{% if p.strategy=='quality_value' %}{% if p.pe is number %}市盈率 {{ '%.1f'|format(p.pe) }} 倍。{% endif %}{% if p.pb is number %}市净率 {{ '%.2f'|format(p.pb) }} 倍。{% endif %}{% else %}成交活跃度与价格趋势均达到策略门槛。{% endif %}
+{% if p.analysis.valid %}{{ p.analysis.thesis or '本期判断待补。' }}
+{% if p.analysis.risk %}风险：{{ p.analysis.risk }}
+{% endif %}下个交易日：{{ p.analysis.watch or '暂无可核实的观察条件。' }}
+{% else %}本期仅有规则筛选结果，个股复核待补。
+{% endif %}{% else %}本期没有新增候选。
+{% endfor %}
+推荐跟踪｜从入选后次日开盘跟踪至第 5 个交易日收盘，与沪深 300 同期比较。
+{% if tracking %}{% for t in tracking if t.due == day %}{{ t.name }}（{{ t.signal }} 入选）：{% if t.outcome %}区间 {{ '%+.2f%%'|format(t.outcome.return_pct) }}，相对指数 {{ '%+.2f'|format(t.outcome.excess_return_pct) }} 个百分点。{% else %}已到期，结算数据待补。{% endif %}
+{% else %}今日没有新到期的候选。{% endfor %}{% else %}尚无往期记录。{% endif %}
