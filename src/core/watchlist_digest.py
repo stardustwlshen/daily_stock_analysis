@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -133,6 +134,29 @@ def fill_business_profiles(picks, fetch=business_profile):
             logger.info("候选 %s 主营资料暂缺 (%s)", pick["code"], type(exc).__name__)
 
 
+def disclosure_links(code, articles):
+    """Keep stock-matched filings from the current analysis request."""
+    links = []
+    for article in articles:
+        if article.code != code or not article.url or not article.title:
+            continue
+        try:
+            url = urlsplit(article.url)
+        except ValueError:
+            continue
+        host = url.hostname or ""
+        if url.scheme != "https" or not any(host == d or host.endswith("." + d)
+                                            for d in ("sse.com.cn", "szse.cn", "bse.cn", "cninfo.com.cn")):
+            continue
+        if url.path in ("", "/") or any(c.isspace() for c in article.url):
+            continue
+        if all(link["url"] != article.url for link in links):
+            links.append({"title": compact(article.title, 65), "url": article.url})
+        if len(links) == 2:
+            break
+    return links
+
+
 def summarize(result):
     dash = result.dashboard or {}
     phase = dash.get("phase_decision") or {}
@@ -142,7 +166,9 @@ def summarize(result):
                          ("趋势与均线", result.ma_analysis or result.trend_analysis or result.technical_analysis),
                          ("成交量", result.volume_analysis),
                          ("消息与公告", result.news_summary or intel.get("latest_news"))):
-        value = compact(value, 200)
+        value = compact(value, 250)
+        if value.endswith("…") and "。" in value:
+            value = value[:value.rfind("。") + 1]
         if value and value not in [item["text"] for item in details]:
             details.append({"label": label, "text": value})
     return dict(code=result.code, name=result.name, valid=bool(result.success), details=details,
@@ -185,6 +211,7 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking):
 
 def main():
     import exchange_calendars as xcals
+    from sqlalchemy.exc import SQLAlchemyError
     from data_provider.base import canonical_stock_code
     from src.config import get_config
     from src.core.pipeline import StockAnalysisPipeline
@@ -217,9 +244,16 @@ def main():
             notes.append("已入选名单沿用本交易日首次发布记录。")
     fill_business_profiles(picks)
     codes = watch + [p["code"] for p in picks]
-    results = StockAnalysisPipeline(config=cfg, query_id=uuid4().hex, query_source="cli").run(
-        stock_codes=codes, send_notification=False)
+    pipeline = StockAnalysisPipeline(config=cfg, query_id=uuid4().hex, query_source="cli")
+    results = pipeline.run(stock_codes=codes, send_notification=False)
     analyses = {canonical_stock_code(r.code): summarize(r) for r in results}
+    for result in results:
+        if result.query_id:
+            try:
+                articles = pipeline.db.get_news_intel_by_query_id(result.query_id)
+                analyses[canonical_stock_code(result.code)]["filings"] = disclosure_links(result.code, articles)
+            except SQLAlchemyError as exc:
+                logger.info("本次检索的公告入口暂缺 (%s)", type(exc).__name__)
     tracking = previous_results(history, day)
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking)
     history[day] = dict(picks=saved.get("picks") or picks, due=due,

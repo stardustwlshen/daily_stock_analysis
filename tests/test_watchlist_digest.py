@@ -137,3 +137,16 @@ def test_candidate_profile_and_individual_readers(tmp_path, monkeypatch):
     doc = html.fromstring(issue.read_text())
     assert doc.xpath("//nav/a/@href") == ["#stock-000001", "#stock-000002"]
     assert "甲的量能依据" in doc.get_element_by_id("stock-000001").text_content()
+
+
+def test_disclosures_belong_to_this_stock_and_an_official_site():
+    from types import SimpleNamespace
+    from src.core.watchlist_digest import disclosure_links
+
+    def item(code, url):
+        return SimpleNamespace(code=code, url=url, title="季报")
+
+    good = item("000001", "https://static.cninfo.com.cn/finalpage/a.pdf")
+    rows = [item("000002", good.url), item("000001", "https://sse.com.cn.example.com/x"),
+            item("000001", "https://sse.com.cn/"), good, good]
+    assert disclosure_links("000001", rows) == [dict(title="季报", url=good.url)]

@@ -19,17 +19,21 @@ def panel(title, lines):
         "header": {"title": md(title), "icon_position": "right",
                    "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined"},
                    "icon_expanded_angle": 180},
-        "elements": [md("\n".join(lines))], "padding": "8px",
+        "elements": [md(line) for line in lines], "vertical_spacing": "8px", "padding": "8px",
     }
 
 
 def analysis_lines(row):
     if not row.get("valid"):
         return ["本期个股解读待补。"]
-    sections = [("收盘判断", row.get("thesis"))]
+    sections = [("模型判断", row.get("thesis"))]
     sections.extend((item["label"], item["text"]) for item in row.get("details", []))
     sections.extend([("主要风险", row.get("risk")), ("下个交易日", row.get("watch"))])
-    return [f"**{literal(label)}**\n{literal(value)}" for label, value in sections if value] or ["本期暂无更多观察条件。"]
+    lines = [f"**{literal(label)}**\n{literal(value)}" for label, value in sections if value]
+    for filing in row.get("filings", []):
+        url = filing["url"].replace("(", "%28").replace(")", "%29")
+        lines.append(f"[{literal(filing['title'])}]({url})")
+    return lines or ["本期暂无更多观察条件。"]
 
 
 def source_links(code):

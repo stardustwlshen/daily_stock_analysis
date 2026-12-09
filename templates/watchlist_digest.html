@@ -11,7 +11,7 @@ header{border-top:5px solid var(--green);padding:24px 0 20px;border-bottom:1px s
 @media print{body{background:#fff}main{padding:0}header{padding-top:8px}.card,.stock{break-inside:avoid}section{margin-top:15px}.arrow{display:none}}
 .jump{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}.jump a{padding:4px 12px;border:1px solid var(--line);border-radius:18px;text-decoration:none;font-size:14px}.jump a:focus-visible,summary:focus-visible{outline:2px solid var(--green)}[id^=stock-]{scroll-margin-top:12px}.profile{margin:6px 0 12px}.more{margin-top:12px}.more summary{cursor:pointer;color:var(--green);font-weight:650}.links{font-size:13px}
 </style></head><body><main>
-{% macro evidence(s) %}{% for item in s.details %}<dt>{{ item.label }}</dt><dd>{{ item.text }}</dd>{% endfor %}{% endmacro %}
+{% macro evidence(s) %}{% for item in s.details %}<dt>{{ item.label }}</dt><dd>{{ item.text }}</dd>{% endfor %}{% if s.filings %}<dt>相关披露原文</dt>{% for item in s.filings %}<dd><a href="{{ item.url }}">{{ item.title }}</a></dd>{% endfor %}{% endif %}{% endmacro %}
 {% macro links(c) %}{% if c|length == 6 and c.isdigit() %}<p class="links"><a href="https://basic.10jqka.com.cn/{{ c }}/operate.html">公司经营资料</a>　<a href="https://data.eastmoney.com/notices/stock/{{ c }}.html">公司公告</a></p>{% endif %}{% endmacro %}
 <header><div class="meta"><span>股票研究日报</span><time>{{ day }}</time></div>
 <h1>自选与发现</h1><p>A 股收盘观察 · {{ watch|length }} 只自选 · {{ picks|length }} 只新候选</p></header>
