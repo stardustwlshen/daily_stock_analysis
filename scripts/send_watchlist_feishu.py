@@ -22,9 +22,11 @@ def text_parts(body, limit=12000):
         yield part
 
 
-def deliver(day, directory, *, user_id=None, group_id=None):
+def deliver(day, directory, *, user_id=None, group_id=None, preview_card=False):
     if bool(user_id) == bool(group_id):
         raise ValueError("请选择私聊正文或正式群文件的一种投递方式")
+    if preview_card and not user_id:
+        raise ValueError("样卡仅支持私聊预览")
     stem = f"watchlist-{day.isoformat()}"
     base = ["lark-cli", "im"]
     send = [*base, "+messages-send", "--as", "bot"]
@@ -33,7 +35,7 @@ def deliver(day, directory, *, user_id=None, group_id=None):
         token = f"{stem}/{user_id or group_id}/".encode() + data
         return hashlib.sha256(token).hexdigest()[:40]
 
-    if user_id:
+    if user_id and not preview_card:
         body = (directory / f"{stem}.txt").read_text(encoding="utf-8").strip()
         if not body:
             raise ValueError("私聊正文为空")
@@ -42,21 +44,39 @@ def deliver(day, directory, *, user_id=None, group_id=None):
                             key(f"{index}/{part}".encode())], input=part, text=True, check=True)
         return
 
-    result = subprocess.run([*base, "chats", "get", "--as", "bot", "--chat-id", group_id],
-                            capture_output=True, text=True, check=True)
-    if json.loads(result.stdout).get("data", {}).get("chat_mode") != "group":
-        raise ValueError("只有已核实的飞书群可以接收正式日报文件")
     report = directory / f"{stem}.html"
+    if group_id:
+        result = subprocess.run([*base, "chats", "get", "--as", "bot", "--chat-id", group_id],
+                                capture_output=True, text=True, check=True)
+        if json.loads(result.stdout).get("data", {}).get("chat_mode") != "group":
+            raise ValueError("只有已核实的飞书群可以接收正式日报文件")
+        file_key = key(report.read_bytes())
+    card_path = report.with_suffix(".cards.json")
+    if card_path.exists():
+        cards = json.loads(card_path.read_text(encoding="utf-8"))
+        if not isinstance(cards, list) or not cards:
+            raise ValueError("日报卡片为空")
+        for index, card in enumerate(cards):
+            payload = json.dumps(card, ensure_ascii=False)
+            destination = ["--user-id", user_id] if user_id else ["--chat-id", group_id]
+            subprocess.run([*send, *destination, "--msg-type", "interactive", "--content", "-",
+                            "--idempotency-key", key(f"card/{index}/{payload}".encode())],
+                           input=payload, text=True, check=True)
+    elif preview_card:
+        raise FileNotFoundError(card_path)
+    if user_id:
+        return
     subprocess.run([*send, "--chat-id", group_id, "--file", report.name,
-                    "--idempotency-key", key(report.read_bytes())], cwd=directory, check=True)
+                    "--idempotency-key", file_key], cwd=directory, check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", required=True, type=date.fromisoformat)
     parser.add_argument("--directory", type=Path, default=Path("reports"))
+    parser.add_argument("--preview-card", action="store_true", help="私聊查看正式群卡片样式")
     dest = parser.add_mutually_exclusive_group(required=True)
     dest.add_argument("--user-id", help="收取正文的个人 open_id")
     dest.add_argument("--group-id", help="收取正式 HTML 文件的群 chat_id")
     args = parser.parse_args()
-    deliver(args.date, args.directory, user_id=args.user_id, group_id=args.group_id)
+    deliver(args.date, args.directory, user_id=args.user_id, group_id=args.group_id, preview_card=args.preview_card)

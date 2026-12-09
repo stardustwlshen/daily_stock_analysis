@@ -1,3 +1,5 @@
+import json
+
 from src.core.watchlist_digest import previous_results, select_candidates, write_report
 
 
@@ -52,6 +54,8 @@ def test_missing_result_and_html_escaping(tmp_path, monkeypatch):
     body = path.with_suffix(".txt").read_text()
     assert "<unsafe>" in body and "000002" in body and "数据待补" in body
     assert "本期没有新增候选" in body
+    card, = json.loads(path.with_suffix(".cards.json").read_text())
+    assert card["schema"] == "2.0" and "<unsafe>" not in str(card)
 
 
 def test_inline_issue_includes_watch_condition_and_candidate_evidence(tmp_path, monkeypatch):
@@ -65,6 +69,11 @@ def test_inline_issue_includes_watch_condition_and_candidate_evidence(tmp_path, 
     assert all(s in body for s in ("自选甲（000001）", "1 只下跌", "11.00 元", "-0.50%",
                                    "成交缩量", "波动加大", "核对成交量", "入选稳健价值榜",
                                    "000002", "稳健价值第 2 名", "5000 只中有 10 只", "个股复核待补"))
+    issue, = json.loads(path.with_suffix(".cards.json").read_text())
+    sections = issue["body"]["elements"]
+    assert sections[0]["tag"] == "column_set" and "000002" in str(sections[0])
+    assert all(s in str(sections) for s in ("5,000", "10 只入围", "自选甲", "-0.50%", "核对成交量"))
+    assert all(not x["expanded"] for x in sections if x["tag"] == "collapsible_panel")
 
 
 def test_deliver_private_text_and_formal_group_file(tmp_path, monkeypatch):
@@ -93,4 +102,10 @@ def test_deliver_private_text_and_formal_group_file(tmp_path, monkeypatch):
     mode = "group"
     deliver(date_, tmp_path, group_id="approved-group")
     assert "--chat-id" in calls[-1][0] and "--file" in calls[-1][0] and calls[-1][1]["cwd"] == tmp_path
+    (tmp_path / f"watchlist-{DAY}.cards.json").write_text('[{"schema":"2.0"}]')
+    deliver(date_, tmp_path, group_id="approved-group")
+    assert "interactive" in calls[-2][0] and "--file" in calls[-1][0]
+    before = len(calls)
+    deliver(date_, tmp_path, user_id="reader", preview_card=True)
+    assert len(calls) == before + 1 and "interactive" in calls[-1][0] and "--user-id" in calls[-1][0]
     assert list(text_parts("甲乙\n丙丁", limit=7)) == ["甲乙\n", "丙丁"]

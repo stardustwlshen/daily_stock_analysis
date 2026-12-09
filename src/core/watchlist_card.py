@@ -1,0 +1,109 @@
+"""Render the watchlist/discovery edition for Feishu group chats."""
+
+from datetime import date
+
+
+def literal(value):
+    """Escape data before embedding it in Feishu Markdown, including mentions."""
+    return str(value or "").translate({ord(c): f"&#{ord(c)};" for c in "&<>*_~[]()#`\\!"})
+
+
+def md(content, size="normal"):
+    return {"tag": "markdown", "content": content, "text_size": size}
+
+
+def panel(title, lines):
+    return {
+        "tag": "collapsible_panel", "expanded": False,
+        "header": {"title": md(title), "icon_position": "right",
+                   "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined"},
+                   "icon_expanded_angle": 180},
+        "elements": [md("\n".join(lines))], "padding": "8px",
+    }
+
+
+def analysis_lines(row):
+    if not row.get("valid"):
+        return ["本期个股解读待补。"]
+    return [f"**{label}**　{literal(row[key])}" for key, label in (
+        ("thesis", "研判"), ("watch", "观察"), ("risk", "风险")
+    ) if row.get(key)] or ["本期暂无更多观察条件。"]
+
+
+def price(value):
+    return f"{value:.2f} 元" if value is not None else "收盘价待补"
+
+
+def build_cards(day, watch, picks, notes, tracking, labels, source):
+    """Keep issues with long watchlists inside Feishu's per-card size limits."""
+    trade_day = date.fromisoformat(day)
+    chunks = [watch[i:i + 6] for i in range(0, len(watch), 6)] or [[]]
+    cards = []
+    for index, chunk in enumerate(chunks):
+        elements = []
+        if index == 0:
+            focus = [md("**今日发现**", "heading-3")]
+            detail = []
+            for pick in picks:
+                name = literal(pick["name"])
+                label = labels[pick["strategy"]]
+                analysis = pick["analysis"]
+                focus.append(md(f"**{name}**　{price(pick.get('price'))}　"
+                                f"<text_tag color='indigo'>{label}</text_tag>"))
+                if analysis.get("watch"):
+                    focus.append(md(literal(analysis["watch"])))
+                stats = [f"{label}第 {pick['rank']} 名"]
+                if pick.get("pool") is not None and pick.get("eligible") is not None:
+                    stats.append(f"{pick['pool']:,} 只中有 {pick['eligible']:,} 只入围")
+                if pick.get("pe") is not None:
+                    stats.append(f"市盈率 {pick['pe']:.1f} 倍")
+                if pick.get("pb") is not None:
+                    stats.append(f"市净率 {pick['pb']:.2f} 倍")
+                detail.append(f"**{name}**　{literal(pick['code'])}\n" + " · ".join(stats))
+                detail.extend(analysis_lines({**analysis, "watch": ""}))
+            if not picks:
+                focus.append(md("本期没有新增候选。"))
+            focus.extend(md(literal(note), "notation") for note in notes)
+            elements.append({"tag": "column_set", "columns": [{
+                "tag": "column", "width": "weighted", "weight": 1, "background_style": "indigo-50",
+                "padding": "12px", "vertical_spacing": "8px", "elements": focus,
+            }]})
+            if detail:
+                elements.append(panel("入选依据与风险", detail))
+
+        elements.append(md(f"**自选跟踪**　{len(watch)} 只", "heading-3"))
+        if not chunk:
+            elements.append(md("当前自选名单为空。"))
+        for stock in chunk:
+            change = stock.get("change")
+            quote = price(stock.get("price"))
+            if change is not None:
+                quote += f"　{change:+.2f}%"
+            info = [literal(stock["code"])]
+            if stock.get("valid") and stock.get("advice"):
+                info.append(literal(stock["advice"]))
+            if stock.get("changed"):
+                info.append("上期" + literal(stock["previous"]))
+            if stock.get("hits"):
+                info.append("命中" + "、".join(literal(tag) for tag in stock["hits"]))
+            elements.append(panel(f"**{literal(stock['name'])}**　{quote}",
+                                  [" · ".join(info), *analysis_lines(stock)]))
+
+        if index == len(chunks) - 1:
+            settled = []
+            for result in tracking:
+                if result["due"] == day:
+                    outcome = result.get("outcome")
+                    value = (f"{outcome['return_pct']:+.2f}% · 相对沪深 300 "
+                             f"{outcome['excess_return_pct']:+.2f} 个百分点" if outcome else "结算数据待补")
+                    settled.append(f"**{literal(result['name'])}**　{value}")
+            if settled:
+                elements.append(panel("今日到期 · 五日跟踪", settled))
+            elements.append(md(f"[当日规则榜]({source})　·　候选按次日开盘至第 5 个交易日收盘跟踪", "notation"))
+        page = f"　{index + 1}/{len(chunks)}" if len(chunks) > 1 else ""
+        weekday = "一二三四五六日"[trade_day.weekday()]
+        cards.append({"schema": "2.0", "config": {"width_mode": "default"},
+                      "header": {"template": "indigo", "title": {"tag": "plain_text", "content": "A 股收盘观察"},
+                                 "subtitle": {"tag": "plain_text", "content": f"{day}　周{weekday}{page}"}},
+                      "body": {"padding": "12px", "vertical_spacing": "8px", "elements": elements}})
+    return cards

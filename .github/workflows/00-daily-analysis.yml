@@ -500,6 +500,7 @@ jobs:
           path: |
             reports/watchlist-*.html
             reports/watchlist-*.txt
+            reports/watchlist-*.cards.json
           if-no-files-found: error
           retention-days: 30
       

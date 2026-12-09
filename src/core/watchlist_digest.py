@@ -12,6 +12,8 @@ from uuid import uuid4
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from src.core.watchlist_card import build_cards
+
 
 FEED = "https://raw.githubusercontent.com/ZhuLinsen/alphasift/track-record/site/days"
 STRATEGIES = {"quality_value": "稳健价值", "volume_breakout": "放量突破"}
@@ -119,6 +121,7 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking):
     rows = []
     for code in watch:
         row = analyses.get(code, {"code": code, "name": code, "valid": False}).copy()
+        row["code"] = code
         old = previous.get("advice", {}).get(code)
         row["changed"] = bool(old and row.get("valid") and old != row.get("advice"))
         row["previous"] = old
@@ -137,6 +140,8 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking):
     for ext in ("html", "txt"):
         body = env.get_template(f"watchlist_digest.{ext}").render(**context)
         output.with_suffix(f".{ext}").write_text(body.rstrip() + "\n", encoding="utf-8")
+    issue = build_cards(day, rows, cards, notes, tracking, STRATEGIES, context["source"])
+    output.with_suffix(".cards.json").write_text(json.dumps(issue, ensure_ascii=False), encoding="utf-8")
     return output
 
 
