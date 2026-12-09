@@ -35,7 +35,9 @@ def deliver(day, directory, *, user_id=None, group_id=None, preview_card=False):
         token = f"{stem}/{user_id or group_id}/".encode() + data
         return hashlib.sha256(token).hexdigest()[:40]
 
-    if user_id and not preview_card:
+    report = directory / f"{stem}.html"
+    card_path = report.with_suffix(".cards.json")
+    if user_id and not preview_card and not card_path.exists():
         body = (directory / f"{stem}.txt").read_text(encoding="utf-8").strip()
         if not body:
             raise ValueError("私聊正文为空")
@@ -44,14 +46,12 @@ def deliver(day, directory, *, user_id=None, group_id=None, preview_card=False):
                             key(f"{index}/{part}".encode())], input=part, text=True, check=True)
         return
 
-    report = directory / f"{stem}.html"
     if group_id:
         result = subprocess.run([*base, "chats", "get", "--as", "bot", "--chat-id", group_id],
                                 capture_output=True, text=True, check=True)
         if json.loads(result.stdout).get("data", {}).get("chat_mode") != "group":
             raise ValueError("只有已核实的飞书群可以接收正式日报文件")
         file_key = key(report.read_bytes())
-    card_path = report.with_suffix(".cards.json")
     if card_path.exists():
         cards = json.loads(card_path.read_text(encoding="utf-8"))
         if not isinstance(cards, list) or not cards:

@@ -16,6 +16,7 @@ A 股收盘观察｜{{ day }}
 {% for note in notes %}{{ note }}
 {% endfor %}{% for p in picks %}
 {{ p.name }}（{{ p.code }}）｜{{ labels[p.strategy] }}第 {{ p.rank }} 名{% if p.price is number %}，收盘 {{ '%.2f'|format(p.price) }} 元{% endif %}
+{{ p.industry or '行业待核' }} · {{ p.business or '主营资料待核' }}
 {% if p.pool is number and p.eligible is number %}{{ p.pool }} 只中有 {{ p.eligible }} 只通过筛选。{% endif %}{% if p.strategy=='quality_value' %}{% if p.pe is number %}市盈率 {{ '%.1f'|format(p.pe) }} 倍。{% endif %}{% if p.pb is number %}市净率 {{ '%.2f'|format(p.pb) }} 倍。{% endif %}{% else %}成交活跃度与价格趋势均达到策略门槛。{% endif %}
 {% if p.analysis.valid %}{{ p.analysis.thesis or '本期判断待补。' }}
 {% if p.analysis.risk %}风险：{{ p.analysis.risk }}

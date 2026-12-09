@@ -108,4 +108,32 @@ def test_deliver_private_text_and_formal_group_file(tmp_path, monkeypatch):
     before = len(calls)
     deliver(date_, tmp_path, user_id="reader", preview_card=True)
     assert len(calls) == before + 1 and "interactive" in calls[-1][0] and "--user-id" in calls[-1][0]
+    deliver(date_, tmp_path, user_id="reader")
+    assert len(calls) == before + 2 and "interactive" in calls[-1][0]
     assert list(text_parts("甲乙\n丙丁", limit=7)) == ["甲乙\n", "丙丁"]
+
+
+def test_candidate_profile_and_individual_readers(tmp_path, monkeypatch):
+    from io import BytesIO
+    from src.core import watchlist_digest as digest
+    from lxml import html
+
+    monkeypatch.chdir(tmp_path)
+    picks, hits, notes = select_candidates([ranking("quality_value", "000001"),
+                                          ranking("volume_breakout", "000002")], DAY, [], set())
+    page = "<meta charset='utf-8'><title>测试公司(000001)</title><li><span>主营业务：</span><p>生产显示面板</p></li>"
+    monkeypatch.setattr(digest, "urlopen", lambda *_args, **_kwargs: BytesIO(page.encode()))
+    digest.fill_business_profiles(picks)
+    assert picks[0]["business"] == "生产显示面板" and picks[1]["business"] == ""
+    analyses = {"000001": {"valid": True, "details": [{"label": "成交量", "text": "甲的量能依据"}]},
+                "000002": {"valid": True, "details": [{"label": "基本面", "text": "乙的基本面依据"}]}}
+    issue = write_report(DAY, [], analyses, {}, picks, hits, notes, [])
+    groups = json.loads(issue.with_suffix(".cards.json").read_text())[0]["body"]["elements"][0]["columns"][0]["elements"]
+    first, second = [g for g in groups if g["tag"] == "collapsible_panel"]
+    assert "甲的量能依据" in str(first) and "乙的基本面依据" not in str(first)
+    assert "乙的基本面依据" in str(second) and "甲的量能依据" not in str(second)
+    assert any("生产显示面板" in g.get("content", "") for g in groups)
+    assert "生产显示面板" in issue.with_suffix(".txt").read_text()
+    doc = html.fromstring(issue.read_text())
+    assert doc.xpath("//nav/a/@href") == ["#stock-000001", "#stock-000002"]
+    assert "甲的量能依据" in doc.get_element_by_id("stock-000001").text_content()

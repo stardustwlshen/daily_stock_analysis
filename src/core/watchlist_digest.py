@@ -5,6 +5,7 @@ import logging
 import math
 import re
 from datetime import date, timedelta
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -103,11 +104,48 @@ def compact(value, limit=130):
     return value if len(value) <= limit else value[:limit - 1] + "…"
 
 
+def business_profile(code):
+    """Read the code-matched operating activity, excluding registered business scope."""
+    from lxml import html
+    from lxml.etree import ParserError
+
+    url = f"https://basic.10jqka.com.cn/{code}/operate.html"
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=5) as response:
+        raw = response.read(1_500_000)
+    try:
+        doc = html.fromstring(raw)
+    except ParserError:
+        return ""
+    if not re.search(rf"(?<!\d){re.escape(code)}(?!\d)", doc.xpath("string(//title)")):
+        return ""
+    text = doc.xpath("string((//li[span[normalize-space(.)='主营业务：' or normalize-space(.)='主营业务:']]/p)[1])")
+    return compact(text, 110) if text.strip() not in ("", "--", "暂无", "暂无数据") else ""
+
+
+def fill_business_profiles(picks, fetch=business_profile):
+    for pick in picks:
+        if pick.get("business") or not re.fullmatch(r"[0-9]{6}", pick["code"]):
+            continue
+        try:
+            pick["business"] = fetch(pick["code"])
+        except (OSError, HTTPException, ValueError, SyntaxError) as exc:
+            logger.info("候选 %s 主营资料暂缺 (%s)", pick["code"], type(exc).__name__)
+
+
 def summarize(result):
     dash = result.dashboard or {}
     phase = dash.get("phase_decision") or {}
     intel = dash.get("intelligence") or {}
-    return dict(code=result.code, name=result.name, valid=bool(result.success),
+    details = []
+    for label, value in (("基本面", result.fundamental_analysis),
+                         ("趋势与均线", result.ma_analysis or result.trend_analysis or result.technical_analysis),
+                         ("成交量", result.volume_analysis),
+                         ("消息与公告", result.news_summary or intel.get("latest_news"))):
+        value = compact(value, 200)
+        if value and value not in [item["text"] for item in details]:
+            details.append({"label": label, "text": value})
+    return dict(code=result.code, name=result.name, valid=bool(result.success), details=details,
                 price=number(result.current_price), change=number(result.change_pct),
                 score=number(result.sentiment_score), advice=compact(result.operation_advice),
                 thesis=compact(result.get_core_conclusion()), risk=compact(result.get_risk_alerts())
@@ -177,6 +215,7 @@ def main():
         picks = [p for p in saved["picks"] if p["code"] not in watch]
         if notes:
             notes.append("已入选名单沿用本交易日首次发布记录。")
+    fill_business_profiles(picks)
     codes = watch + [p["code"] for p in picks]
     results = StockAnalysisPipeline(config=cfg, query_id=uuid4().hex, query_source="cli").run(
         stock_codes=codes, send_notification=False)

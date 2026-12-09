@@ -1,6 +1,7 @@
 """Render the watchlist/discovery edition for Feishu group chats."""
 
 from datetime import date
+import re
 
 
 def literal(value):
@@ -25,9 +26,17 @@ def panel(title, lines):
 def analysis_lines(row):
     if not row.get("valid"):
         return ["本期个股解读待补。"]
-    return [f"**{label}**　{literal(row[key])}" for key, label in (
-        ("thesis", "研判"), ("watch", "观察"), ("risk", "风险")
-    ) if row.get(key)] or ["本期暂无更多观察条件。"]
+    sections = [("收盘判断", row.get("thesis"))]
+    sections.extend((item["label"], item["text"]) for item in row.get("details", []))
+    sections.extend([("主要风险", row.get("risk")), ("下个交易日", row.get("watch"))])
+    return [f"**{literal(label)}**\n{literal(value)}" for label, value in sections if value] or ["本期暂无更多观察条件。"]
+
+
+def source_links(code):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return []
+    return [f"[公司经营资料](https://basic.10jqka.com.cn/{code}/operate.html)　"
+            f"[公司公告](https://data.eastmoney.com/notices/stock/{code}.html)"]
 
 
 def price(value):
@@ -37,19 +46,20 @@ def price(value):
 def build_cards(day, watch, picks, notes, tracking, labels, source):
     """Keep issues with long watchlists inside Feishu's per-card size limits."""
     trade_day = date.fromisoformat(day)
-    chunks = [watch[i:i + 6] for i in range(0, len(watch), 6)] or [[]]
+    chunks = [watch[i:i + 3] for i in range(0, len(watch), 3)] or [[]]
     cards = []
     for index, chunk in enumerate(chunks):
         elements = []
         if index == 0:
             focus = [md("**今日发现**", "heading-3")]
-            detail = []
             for pick in picks:
                 name = literal(pick["name"])
                 label = labels[pick["strategy"]]
                 analysis = pick["analysis"]
                 focus.append(md(f"**{name}**　{price(pick.get('price'))}　"
                                 f"<text_tag color='indigo'>{label}</text_tag>"))
+                focus.append(md(" · ".join(literal(t) for t in (
+                    pick.get("industry") or "行业待核", pick.get("business") or "主营资料待核"))))
                 if analysis.get("watch"):
                     focus.append(md(literal(analysis["watch"])))
                 stats = [f"{label}第 {pick['rank']} 名"]
@@ -59,8 +69,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source):
                     stats.append(f"市盈率 {pick['pe']:.1f} 倍")
                 if pick.get("pb") is not None:
                     stats.append(f"市净率 {pick['pb']:.2f} 倍")
-                detail.append(f"**{name}**　{literal(pick['code'])}\n" + " · ".join(stats))
-                detail.extend(analysis_lines({**analysis, "watch": ""}))
+                focus.append(panel(f"查看{name}分析", [f"**入选依据**　{literal(pick['code'])}\n" + " · ".join(stats),
+                                                     *analysis_lines(analysis), *source_links(pick["code"])]))
             if not picks:
                 focus.append(md("本期没有新增候选。"))
             focus.extend(md(literal(note), "notation") for note in notes)
@@ -68,10 +78,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source):
                 "tag": "column", "width": "weighted", "weight": 1, "background_style": "indigo-50",
                 "padding": "12px", "vertical_spacing": "8px", "elements": focus,
             }]})
-            if detail:
-                elements.append(panel("入选依据与风险", detail))
 
-        elements.append(md(f"**自选跟踪**　{len(watch)} 只", "heading-3"))
+        elements.append(md(f"**自选跟踪**　{len(watch)} 只　<font color='grey'>点股票名看分析</font>", "heading-3"))
         if not chunk:
             elements.append(md("当前自选名单为空。"))
         for stock in chunk:
@@ -87,7 +95,7 @@ def build_cards(day, watch, picks, notes, tracking, labels, source):
             if stock.get("hits"):
                 info.append("命中" + "、".join(literal(tag) for tag in stock["hits"]))
             elements.append(panel(f"**{literal(stock['name'])}**　{quote}",
-                                  [" · ".join(info), *analysis_lines(stock)]))
+                                  [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 
         if index == len(chunks) - 1:
             settled = []
