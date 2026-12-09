@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ day }} · 自选与发现</title>
+<style>
+:root{color-scheme:light;--paper:#f6f5ef;--ink:#20312b;--muted:#51645b;--line:#d4dbd2;--green:#155d4a;--wash:#e7eee8;--num:ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 "PingFang SC","Microsoft YaHei",system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:32px clamp(16px,4vw,46px) 48px}
+header{border-top:5px solid var(--green);padding:24px 0 20px;border-bottom:1px solid var(--line)}.meta,footer,.sub,.num,small{color:var(--muted)}.meta{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px}.tabular,.num,time{font-family:var(--num);font-variant-numeric:tabular-nums}h1,h2,h3,p{margin:0}h1{font:600 clamp(32px,5vw,52px)/1.35 "Songti SC","Noto Serif CJK SC",serif;letter-spacing:-.045em;margin:8px 0}header p{font-size:14px;color:var(--muted)}section{margin-top:30px}h2{font-size:21px;font-weight:650;letter-spacing:.02em}.head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;margin-bottom:12px}.head small{font-size:12px}.stock{border-top:1px solid var(--line)}summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}.row{display:grid;grid-template-columns:minmax(134px,1.2fr) minmax(76px,.6fr) minmax(100px,.7fr) minmax(200px,2.8fr) 20px;gap:15px;align-items:center;padding:13px 5px}.row:hover,.row:focus-visible{background:var(--wash)}.ticker{display:block;font:12px var(--num);color:var(--muted)}.stockname{font-size:17px}.price b{font:600 16px var(--num)}.price small{display:block}.status{color:var(--green);font-weight:650}.status small{font-weight:400;display:block;font-size:12px}.intro{font-size:14px;line-height:1.55}.arrow{color:var(--green);font-size:17px}.stock[open] .arrow{transform:rotate(90deg)}.extra{background:#edf1e9;margin:0 5px 12px;border-left:3px solid #9bb6a6;padding:10px 16px;border-radius:3px}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.card{border:1px solid var(--line);border-top:3px solid var(--green);border-radius:3px;padding:18px 20px;background:#fffef9}.card.trend{border-top-color:#ae753e}.type{color:var(--green);font-size:12px;font-weight:650;letter-spacing:.12em}.card.trend .type{color:#865426}.card h3{margin:5px 0 7px;font-size:23px}.card h3 span{font:13px var(--num);color:var(--muted);padding-left:8px}.stats{font-size:13px;border-bottom:1px solid var(--line);padding-bottom:12px;color:var(--muted)}dl{margin:10px 0 0}dt{font-size:12px;font-weight:700;color:var(--muted);margin-top:10px}dd{margin:1px 0 0;font-size:14px;line-height:1.55}.note,.empty{border-left:3px solid #9bb6a6;padding:9px 13px;font-size:14px;color:var(--muted);background:#edf1e9}.note{margin-bottom:12px}.track{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}th{font-size:12px;color:var(--muted)}a{color:var(--green)}footer{margin-top:24px;border-top:1px solid var(--line);padding-top:12px;font-size:12px}.down{color:#286149}.up{color:#a84237}
+@media(max-width:700px){main{padding-top:15px}.cards{grid-template-columns:1fr}.head{align-items:center}.row{grid-template-columns:minmax(0,1fr) auto auto 12px;gap:6px 12px}.row .intro{grid-column:1/-1;grid-row:2}.row .arrow{grid-column:4;grid-row:1}.stockname{font-size:16px}.card{padding:15px}.meta{font-size:12px}}
+@media print{body{background:#fff}main{padding:0}header{padding-top:8px}.card,.stock{break-inside:avoid}section{margin-top:15px}.arrow{display:none}}
+</style></head><body><main>
+<header><div class="meta"><span>股票研究日报</span><time>{{ day }}</time></div>
+<h1>自选与发现</h1><p>A 股收盘观察 · {{ watch|length }} 只自选 · {{ picks|length }} 只新候选</p></header>
+<section><div class="head"><h2>我的自选</h2><small>点开查看风险与观察条件</small></div>
+{% for s in watch %}<details class="stock"><summary class="row">
+<span><strong class="stockname">{{ s.name }}</strong><span class="ticker">{{ s.code }}</span></span>
+<span class="price"><b>{{ '%.2f'|format(s.price) if s.price is number else '—' }}</b>{% if s.change is number %}<small class="tabular {{ 'up' if s.change>0 else 'down' }}">{{ '%+.2f%%'|format(s.change) }}</small>{% endif %}</span>
+<span class="status">{{ s.advice if s.valid else '数据待补' }}{% if s.changed %}<small>上次 {{ s.previous }}</small>{% endif %}{% if s.hits %}<small>入选{{ s.hits|join('、') }}</small>{% endif %}</span>
+<span class="intro">{{ s.thesis if s.valid else '个股解读未完成' }}</span><span class="arrow" aria-hidden="true">›</span></summary>
+<div class="extra"><dl><dt>风险</dt><dd>{{ s.risk or '本次未取得风险说明。' }}</dd><dt>下个交易日观察</dt><dd>{{ s.watch or '本次未取得观察条件。' }}</dd>{% if s.valid and s.score is number %}<dt>模型评分</dt><dd>{{ s.score }} / 100</dd>{% endif %}</dl></div></details>{% endfor %}
+{% if not watch %}<p class="empty">当前自选名单为空。</p>{% endif %}</section>
+<section><div class="head"><h2>今日发现</h2><small>两种策略，各至多一只</small></div>
+{% for note in notes %}<p class="note">{{ note }}</p>{% endfor %}
+<div class="cards">{% for p in picks %}<article class="card {{ 'trend' if p.strategy=='volume_breakout' }}"><p class="type">{{ labels[p.strategy] }} · 策略排名 {{ p.rank }}</p>
+<h3>{{ p.name }}<span>{{ p.code }}</span></h3><p class="stats">{{ p.industry or '行业待补' }} · 规则榜收盘 {{ '%.2f 元'|format(p.price) if p.price is number else '待补' }}{% if p.pool and p.eligible %} · {{ p.pool }} 只筛至 {{ p.eligible }} 只{% endif %}</p>
+<dl><dt>为什么入选</dt><dd>{% if p.strategy=='quality_value' %}进入稳健价值榜{% if p.pe is number and p.pb is number %}，市盈率 {{ '%.1f'|format(p.pe) }} 倍、市净率 {{ '%.2f'|format(p.pb) }} 倍{% endif %}。{% else %}通过放量突破规则，当日成交活跃度与价格趋势同时达到策略门槛。{% endif %}</dd>
+{% if p.analysis.valid %}<dt>模型复核 · {{ p.analysis.advice }}</dt><dd>{{ p.analysis.thesis }}</dd><dt>主要风险</dt><dd>{{ p.analysis.risk or '本次未取得风险说明。' }}</dd><dt>下个交易日观察</dt><dd>{{ p.analysis.watch or '本次未取得观察条件。' }}</dd>
+{% else %}<dt>模型复核</dt><dd>仅有规则结果，本次未取得个股深度解读。</dd>{% endif %}</dl></article>{% endfor %}</div>
+{% if not picks and not notes %}<p class="empty">去除自选与近期已推荐标的后，今日没有新增候选。</p>{% endif %}
+</section>
+<section><div class="head"><h2>往期推荐跟踪</h2><small>次日开盘至第 5 个交易日收盘</small></div>
+{% if tracking %}<div class="track"><table><thead><tr><th>入选日</th><th>标的</th><th>观察至</th><th>区间表现</th><th>相对沪深 300</th></tr></thead><tbody>
+{% for t in tracking %}<tr><td>{{ t.signal }}</td><td>{{ t.name }} · {{ t.code }}</td><td>{{ t.due }}</td>{% if t.outcome %}<td>{{ '%+.2f%%'|format(t.outcome.return_pct) }}</td><td>{{ '%+.2f'|format(t.outcome.excess_return_pct) }} 个百分点</td>{% else %}<td colspan="2">{{ '到期数据待补' if t.due<=day else '观察中' }}</td>{% endif %}</tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="empty">首份日报，尚无往期推荐。今天入选的股票从下一个交易日开盘起跟踪。</p>{% endif %}</section>
+<footer>行情与模型复核来自股票分析系统{% if models %}（{{ models|join('、') }}）{% endif %}。候选来自 <a href="{{ source }}">AlphaSift 当日 A 股纯规则榜</a>。规则排名和模型评分分别计算；跟踪结果为纸面表现。</footer>
+</main></body></html>

@@ -17,6 +17,7 @@ on:
           - full          # 完整分析（股票+大盘）
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
+          - watchlist-discovery  # 自选与发现 HTML 预览
       force_run:
         description: '强制运行（跳过交易日检查）'
         required: false
@@ -56,6 +57,15 @@ jobs:
         run: |
           mkdir -p data logs reports
       
+      - name: 恢复本分支的推荐历史
+        if: github.event.inputs.mode == 'watchlist-discovery'
+        uses: actions/cache@v4
+        with:
+          path: data/watchlist-digest/history.json
+          key: watchlist-history-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            watchlist-history-v1-${{ github.ref_name }}-
+
       - name: 执行股票分析
         env:
           # ==========================================
@@ -462,7 +472,9 @@ jobs:
           fi
 
           # 执行分析
-          if [ "$MODE" = "market-only" ]; then
+          if [ "$MODE" = "watchlist-discovery" ]; then
+            python -m src.core.watchlist_digest
+          elif [ "$MODE" = "market-only" ]; then
             python main.py --market-review $FORCE_RUN_ARG
           elif [ "$MODE" = "stocks-only" ]; then
             python main.py --no-market-review $FORCE_RUN_ARG
@@ -472,12 +484,21 @@ jobs:
       
       - name: 上传分析报告
         uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && github.event.inputs.mode != 'watchlist-discovery'
         with:
           name: analysis-reports-${{ github.run_number }}
           path: |
             reports/
             logs/
+          retention-days: 30
+
+      - name: 上传自选与发现日报
+        if: always() && github.event.inputs.mode == 'watchlist-discovery'
+        uses: actions/upload-artifact@v6
+        with:
+          name: watchlist-discovery-${{ github.run_number }}
+          path: reports/watchlist-*.html
+          if-no-files-found: error
           retention-days: 30
       
       - name: 显示运行结果

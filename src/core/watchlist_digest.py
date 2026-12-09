@@ -1,0 +1,192 @@
+"""Build the optional watchlist/discovery edition of the close-of-day report."""
+
+import json
+import logging
+import math
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from jinja2 import Environment, FileSystemLoader
+
+
+FEED = "https://raw.githubusercontent.com/ZhuLinsen/alphasift/track-record/site/days"
+STRATEGIES = {"quality_value": "稳健价值", "volume_breakout": "放量突破"}
+STATE = Path("data/watchlist-digest/history.json")
+logger = logging.getLogger(__name__)
+
+
+def fetch_day(day):
+    request = Request(f"{FEED}/{day}.json", headers={"User-Agent": "daily-stock-analysis"})
+    with urlopen(request, timeout=15) as response:
+        payload = json.load(response)
+    if payload.get("date") != day or not isinstance(payload.get("runs"), list):
+        raise ValueError("榜单日期或格式不匹配")
+    return payload["runs"]
+
+
+def number(value):
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return value
+    return None
+
+
+def select_candidates(runs, day, watch, recent):
+    """Use only the same-session, non-degraded rules rankings. Keep overlap tags."""
+    picks, hits, notes = [], {}, []
+    excluded = set(watch) | set(recent)
+    for strategy, label in STRATEGIES.items():
+        run = next((r for r in runs if r.get("strategy") == strategy
+                    and r.get("market") == "cn" and r.get("track") == "rules"
+                    and r.get("date") == day and r.get("llm_ranked") is False
+                    and r.get("degradation") == 0), None)
+        if not run:
+            notes.append(f"{label}当日规则榜缺失或已降级。")
+            continue
+        candidates = sorted(run["picks"], key=lambda p: p["rank"])
+        for p in candidates:
+            if p["code"] in watch:
+                hits.setdefault(p["code"], []).append(label)
+        for p in candidates:
+            code = p["code"]
+            if code in excluded or not re.fullmatch(r"[0-9]{6}", code):
+                continue
+            picks.append(dict(code=code, name=p["name"], industry=p.get("industry"),
+                              strategy=strategy, rank=p["rank"], pool=run.get("snapshot_count"),
+                              eligible=run.get("after_filter_count"), pe=number(p.get("pe_ratio")),
+                              pb=number(p.get("pb_ratio")), price=number(p.get("price")),
+                              rule_score=number(p.get("final_score")), run_id=run["run_id"]))
+            excluded.add(code)
+            break
+    return picks, hits, notes
+
+
+def previous_results(history, day, fetch=fetch_day):
+    """Revisit only published picks. Never expose an exit later than the report."""
+    rows = []
+    for signal, record in sorted(history.items(), reverse=True):
+        if signal >= day or not record.get("picks"):
+            continue
+        due = record["due"]
+        unsettled = [p for p in record["picks"] if not p.get("outcome")]
+        if due <= day and unsettled:
+            try:
+                runs = {r["run_id"]: r for r in fetch(signal)}
+                for p in unsettled:
+                    run = runs.get(p["run_id"], {})
+                    entry = next((x for x in run.get("picks", []) if x["code"] == p["code"]), {})
+                    ev = entry.get("evaluation", {}).get("5", {})
+                    if (ev.get("status") == "ok" and signal < (ev.get("entry_date") or "") <= due
+                            and ev.get("exit_date") == due
+                            and number(ev.get("return_pct")) is not None
+                            and number(ev.get("excess_return_pct")) is not None):
+                        p["outcome"] = {k: ev[k] for k in
+                                        ("entry_date", "exit_date", "return_pct", "excess_return_pct")}
+            except (OSError, URLError, ValueError, KeyError, TypeError) as exc:
+                logger.warning("历史榜单 %s 暂不可用 (%s)", signal, type(exc).__name__)
+        for p in record["picks"]:
+            rows.append(dict(p, signal=signal, due=due))
+    return rows
+
+
+def compact(value, limit=130):
+    if isinstance(value, list):
+        value = next((s for s in value if isinstance(s, str) and s.strip()), "")
+    if not isinstance(value, str):
+        return ""
+    value = " ".join(value.replace("**", "").split())
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
+
+def summarize(result):
+    dash = result.dashboard or {}
+    phase = dash.get("phase_decision") or {}
+    intel = dash.get("intelligence") or {}
+    return dict(code=result.code, name=result.name, valid=bool(result.success),
+                price=number(result.current_price), change=number(result.change_pct),
+                score=number(result.sentiment_score), advice=compact(result.operation_advice),
+                thesis=compact(result.get_core_conclusion()), risk=compact(result.get_risk_alerts())
+                or compact(result.risk_warning), watch=compact(phase.get("watch_conditions"))
+                or compact(result.short_term_outlook), news=compact(intel.get("latest_news")),
+                model=compact(result.model_used))
+
+
+def write_report(day, watch, analyses, history, picks, hits, notes, tracking):
+    previous = next((v for k, v in sorted(history.items(), reverse=True) if k < day), {})
+    rows = []
+    for code in watch:
+        row = analyses.get(code, {"code": code, "name": code, "valid": False}).copy()
+        old = previous.get("advice", {}).get(code)
+        row["changed"] = bool(old and row.get("valid") and old != row.get("advice"))
+        row["previous"] = old
+        row["hits"] = hits.get(code, [])
+        rows.append(row)
+    rows.sort(key=lambda r: (not r["changed"], not bool(r["hits"]), -(r.get("score") or 0)))
+    cards = [dict(p, analysis=analyses.get(p["code"], {})) for p in picks]
+    template_dir = Path(__file__).resolve().parents[2] / "templates"
+    template = Environment(loader=FileSystemLoader(template_dir), autoescape=True).get_template("watchlist_digest.html")
+    html = template.render(day=day, watch=rows, picks=cards, notes=notes, tracking=tracking,
+                           labels=STRATEGIES, has_prior=bool(previous),
+                           models=sorted({r["model"] for r in analyses.values() if r.get("model")}),
+                           source=f"https://github.com/ZhuLinsen/alphasift/blob/track-record/site/days/{day}.json")
+    output = Path("reports") / f"watchlist-{day}.html"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(html, encoding="utf-8")
+    return output
+
+
+def main():
+    import exchange_calendars as xcals
+    from data_provider.base import canonical_stock_code
+    from src.config import get_config
+    from src.core.pipeline import StockAnalysisPipeline
+    from src.core.trading_calendar import get_effective_trading_date
+    from src.logging_config import setup_logging
+
+    cfg = get_config()
+    setup_logging("watchlist", cfg.log_dir)
+    watch = list(dict.fromkeys(canonical_stock_code(c) for c in cfg.stock_list))
+    calendar = xcals.get_calendar("XSHG")
+    day = get_effective_trading_date("cn").isoformat()
+    session = calendar.date_to_session(day)
+    recent_since = calendar.session_offset(session, -5).date().isoformat()
+    due = calendar.session_offset(session, 5).date().isoformat()
+    history = json.loads(STATE.read_text()) if STATE.exists() else {}
+    cutoff = (date.fromisoformat(day) - timedelta(days=60)).isoformat()
+    history = {k: v for k, v in history.items() if k >= cutoff}
+    recent = {p["code"] for k, v in history.items() if recent_since <= k < day for p in v["picks"]}
+    notes = []
+    try:
+        picks, hits, notes = select_candidates(fetch_day(day), day, watch, recent)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logger.warning("当日选股榜单不可用 (%s)", type(exc).__name__)
+        picks, hits = [], {}
+        notes.append("当日规则榜未取得，本期仅更新自选股。")
+    saved = history.get(day, {})
+    if saved.get("picks"):
+        picks = [p for p in saved["picks"] if p["code"] not in watch]
+        if notes:
+            notes.append("已入选名单沿用本交易日首次发布记录。")
+    codes = watch + [p["code"] for p in picks]
+    results = StockAnalysisPipeline(config=cfg, query_id=uuid4().hex, query_source="cli").run(
+        stock_codes=codes, send_notification=False)
+    analyses = {canonical_stock_code(r.code): summarize(r) for r in results}
+    tracking = previous_results(history, day)
+    path = write_report(day, watch, analyses, history, picks, hits, notes, tracking)
+    history[day] = dict(picks=saved.get("picks") or picks, due=due,
+                        advice={c: analyses[c]["advice"] for c in watch
+                                if c in analyses and analyses[c]["valid"]})
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    temp = STATE.with_suffix(".tmp")
+    temp.write_text(json.dumps(history, ensure_ascii=False), encoding="utf-8")
+    temp.replace(STATE)
+    logger.info("双栏日报已生成 %s；自选 %s，只新增 %s", path, len(watch), len(picks))
+    if codes and not any(r["valid"] for r in analyses.values()):
+        raise RuntimeError("本次个股解读均未完成，请查看行情与模型状态")
+
+
+if __name__ == "__main__":
+    main()
