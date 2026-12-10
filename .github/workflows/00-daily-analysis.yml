@@ -1,9 +1,9 @@
 name: 每日股票分析
 
 on:
-  # 定时触发 - 每天北京时间 06:25
+  # 定时触发 - 工作日北京时间 21:04
   schedule:
-    - cron: '4 13 * * 1-5'   # 北京时间周一~周五23:04
+    - cron: '4 13 * * 1-5'   # 北京时间周一~周五21:04
   
   # 手动触发
   workflow_dispatch:
@@ -58,7 +58,7 @@ jobs:
           mkdir -p data logs reports
       
       - name: 恢复本分支的推荐历史
-        if: github.event.inputs.mode == 'watchlist-discovery'
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'watchlist-discovery'
         uses: actions/cache@v4
         with:
           path: data/watchlist-digest/history.json
@@ -396,14 +396,13 @@ jobs:
           fi
 
           # 判断运行模式
-          MODE="${{ github.event.inputs.mode || 'full' }}"
+          MODE="${{ github.event.inputs.mode || 'watchlist-discovery' }}"
           
           echo "=========================================="
           echo "🚀 A股自选股智能分析系统"
           echo "=========================================="
           echo "⏰ 时间: $(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           echo "🎯 运行模式: $MODE"
-          echo "📊 自选股: $STOCK_LIST"
           echo "📝 报告类型: $REPORT_TYPE"
           echo ""
           echo "=========================================="
@@ -473,7 +472,12 @@ jobs:
 
           # 执行分析
           if [ "$MODE" = "watchlist-discovery" ]; then
-            python -m src.core.watchlist_digest
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+              python -m src.core.watchlist_digest > logs/watchlist-generation.log 2>&1
+              python -m scripts.publish_watchlist_cards
+            else
+              python -m src.core.watchlist_digest
+            fi
           elif [ "$MODE" = "market-only" ]; then
             python main.py --market-review $FORCE_RUN_ARG
           elif [ "$MODE" = "stocks-only" ]; then
@@ -484,7 +488,7 @@ jobs:
       
       - name: 上传分析报告
         uses: actions/upload-artifact@v6
-        if: always() && github.event.inputs.mode != 'watchlist-discovery'
+        if: always() && github.event_name != 'schedule' && github.event.inputs.mode != 'watchlist-discovery'
         with:
           name: analysis-reports-${{ github.run_number }}
           path: |
@@ -493,7 +497,7 @@ jobs:
           retention-days: 30
 
       - name: 上传自选与发现日报
-        if: always() && github.event.inputs.mode == 'watchlist-discovery'
+        if: always() && github.event_name != 'schedule' && github.event.inputs.mode == 'watchlist-discovery'
         uses: actions/upload-artifact@v6
         with:
           name: watchlist-discovery-${{ github.run_number }}
@@ -505,7 +509,7 @@ jobs:
           retention-days: 30
       
       - name: 显示运行结果
-        if: always()
+        if: always() && github.event_name != 'schedule'
         run: |
           echo ""
           echo "=========================================="
