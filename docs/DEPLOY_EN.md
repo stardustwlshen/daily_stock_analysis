@@ -418,6 +418,8 @@ Restrict the `stock-daily` GitHub environment to the `main` branch. Set `WATCHLI
 - `watchlist-discovery` makes an isolated encrypted preview. `watchlist-prepare` stages or restores production reports and verifies chat access without sending. `watchlist-publish` delivers the report. The last two require the last completed session as `trading_date` (YYYY-MM-DD). Later deliveries show the actual time and may include later news.
 - The encrypted `watchlist-private-v2` report and history and `watchlist-receipt-v2` receipts are retained for 30 days. With the same archive key, use `scripts.watchlist_issue.unpack(name, zip_bytes)` to read them offline. Recovery restores the same issue and checks the bot's group history before sending. Transient network errors get up to three attempts.
 
+Optional manual backfill edits use `reviewed_cards`. Encrypt JSON containing `day`, `source` (SHA-256 hex of the original card file) and `cards` (same date and card count) with the archive SecretBox, then Base64 encode it. The encrypted receipt holds the delivery copy separately from the draft. Never submit plaintext in workflow inputs.
+
 ### Modify Watchlist
 
 Method 1: Modify repo Secret `STOCK_LIST`

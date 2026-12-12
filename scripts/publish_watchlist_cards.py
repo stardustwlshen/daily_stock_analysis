@@ -1,15 +1,17 @@
 """Deliver an archived issue to the configured group and record Feishu receipts."""
 import argparse
+import base64
 import hashlib
 import json
 import os
 import time
 import uuid
+from pathlib import Path
 from datetime import datetime, date
 
 import requests
 
-from scripts.watchlist_issue import RECEIPT, TZ, paths, seal
+from scripts.watchlist_issue import RECEIPT, TZ, box, paths, seal
 
 API = "https://open.feishu.cn/open-apis"
 GROUP_NAME_DIGEST = "1bf527aefcab6d461840a0f986ce808c4ca698df0361c04e7c737253b7042ad5"
@@ -84,7 +86,7 @@ def deliver(day, cards, headers, chat, now):
         title["content"] = "A 股" + marker
         subtitle = card["header"]["subtitle"]
         if day != now.date().isoformat():
-            subtitle["content"] = f"{now:%Y-%m-%d %H:%M} 补发（北京时间） · 资讯截至补发时"
+            subtitle["content"] = f"{now:%Y-%m-%d %H:%M} 补发（北京时间） · 含收盘后更新"
         else:
             subtitle["content"] = f"{now:%H:%M} 发布（北京时间）"
         result = api("POST", "/im/v1/messages", params={"receive_id_type": "chat_id"},
@@ -98,12 +100,27 @@ def deliver(day, cards, headers, chat, now):
     return receipts
 
 
+def reviewed_cards(day, original, package):
+    """Only a private, authenticated correction for this exact issue may replace its cards."""
+    if not package:
+        return json.loads(original)
+    review = json.loads(box().decrypt(base64.b64decode(package, validate=True)))
+    if (review.get("day") != day or review.get("source") != hashlib.sha256(original).hexdigest()
+            or len(review["cards"]) != len(json.loads(original))):
+        raise ValueError("Corrections do not match the staged cards")
+    return review["cards"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
     day = date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat()
-    cards = json.loads(paths(day)["cards.json"].read_text(encoding="utf-8"))
+    package = None
+    if os.getenv("ISSUE_MODE") == "watchlist-publish":
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        package = event["inputs"].get("reviewed_cards")
+    cards = reviewed_cards(day, paths(day)["cards.json"].read_bytes(), package)
     if not cards or any(not c["header"]["subtitle"]["content"].startswith(day) for c in cards):
         raise ValueError("Missing or wrong-day report")
     headers, chat = authenticate()
@@ -112,7 +129,7 @@ def main():
         print(f"Verified Feishu authentication, group, history and {len(cards)} card(s). No send.")
         return
     receipts = deliver(day, cards, headers, chat, datetime.now(TZ))
-    seal(RECEIPT, day=day, receipts=receipts)
+    seal(RECEIPT, day=day, receipts=receipts, cards=cards)
     print(f"Verified {len(receipts)} Feishu receipt(s) for {day}")
 
 

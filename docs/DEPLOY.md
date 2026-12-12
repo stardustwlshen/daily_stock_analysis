@@ -462,6 +462,8 @@ git push
 - `watchlist-discovery` 生成独立加密预览。`watchlist-prepare` 生成或恢复正式稿并核实群聊，不发消息。`watchlist-publish` 尝试投递。后两者必须填写最近已收盘交易日 `trading_date`，例如 `2026-12-11`。跨日补发标明实际发送时间，资讯可能包含收盘后更新。
 - 正式稿及历史存为 `watchlist-private-v2`，投递回执存为 `watchlist-receipt-v2`，保留 30 天。用同一密钥和 `scripts.watchlist_issue.unpack(归档名, ZIP字节)` 可离线读取。无回执时优先恢复同日原稿，发卡前再按应用与期号核对群消息。临时网络错误最多尝试三次。
 
+补发前如需校订，`reviewed_cards` 只接受经归档密钥 SecretBox 加密后再用 Base64 编码的 JSON。字段 `day` 为期号，`source` 为原始卡片文件的 SHA-256 十六进制摘要，`cards` 为同一期、同张数的校订卡片。保留原稿，投递版本与回执一起加密存档。切勿在工作流输入中填写明文。
+
 ### 修改自选股
 
 方法一：修改仓库 Secret `STOCK_LIST`

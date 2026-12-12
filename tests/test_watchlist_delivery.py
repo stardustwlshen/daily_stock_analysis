@@ -1,5 +1,6 @@
 """Regression checks for the scheduled and manual close-of-day paths."""
 import base64
+import hashlib
 import io
 import json
 import os
@@ -132,3 +133,17 @@ def test_workflow_archives_before_delivery_and_excludes_plaintext():
     for step in steps:
         if "run" in step:
             subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+
+def test_review_must_be_authenticated_and_bound_to_staged_issue(monkeypatch):
+    monkeypatch.setenv("WATCHLIST_ARCHIVE_KEY", base64.b64encode(os.urandom(32)).decode())
+    raw = b'[{"value": "draft"}]'
+    edit = {"day": DAY, "source": hashlib.sha256(raw).hexdigest(), "cards": [{"value": "checked"}]}
+    package = base64.b64encode(issue.box().encrypt(json.dumps(edit).encode()))
+    assert sender.reviewed_cards(DAY, raw, package) == edit["cards"]
+    assert sender.reviewed_cards(DAY, raw, None) == json.loads(raw)
+    with pytest.raises(ValueError, match="do not match"):
+        sender.reviewed_cards("2026-12-10", raw, package)
+    with pytest.raises(ValueError, match="do not match"):
+        sender.reviewed_cards(DAY, raw + b" ", package)
+    with pytest.raises(CryptoError):
+        sender.reviewed_cards(DAY, raw, base64.b64encode(b"?" * 50))

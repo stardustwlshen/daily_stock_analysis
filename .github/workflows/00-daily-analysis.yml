@@ -25,6 +25,10 @@ on:
         description: '准备或补发时必填最近一个已收盘交易日 YYYY-MM-DD'
         required: false
         type: string
+      reviewed_cards:
+        description: '仅补发可选，填写绑定原稿的加密校订包，禁止填明文'
+        required: false
+        type: string
       force_run:
         description: '强制运行（跳过交易日检查）'
         required: false
