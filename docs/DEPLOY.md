@@ -452,26 +452,15 @@ git push
 
 - Actions 页面可以看到运行历史
 - 点击具体的运行记录查看详细日志
-- 分析报告会作为 Artifact 保存 30 天
+- 普通手动模式会保存分析报告和日志。公开仓库如需处理私人自选，仅用以下加密日报模式。
 
-### 定时说明
+### 自选与发现日报
 
-默认配置：**周一到周五，北京时间 18:00** 自动执行
+在 GitHub 的 Environments 创建 `stock-daily`，仅允许 `main` 分支部署。设置环境 Secrets `WATCHLIST_APP_ID`、`WATCHLIST_APP_SECRET`、`WATCHLIST_CHAT_ID`、`WATCHLIST_ARCHIVE_KEY`。归档密钥使用 Base64 编码的 32 字节随机值，另行安全保管。更换前保留旧密钥和历史备份。仓库中需配置 `STOCK_LIST`、模型和数据源。机器人需能查看群列表及群消息并发送卡片，群 ID 和程序中的群名摘要必须同时匹配。
 
-修改时间：编辑 `.github/workflows/00-daily-analysis.yml` 中的 cron 表达式：
-
-```yaml
-schedule:
-  - cron: '0 10 * * 1-5'  # UTC 时间，+8 = 北京时间
-```
-
-常用 cron 示例：
-| 表达式 | 说明 |
-|--------|------|
-| `'0 10 * * 1-5'` | 周一到周五 18:00（北京时间） |
-| `'30 7 * * 1-5'` | 周一到周五 15:30（北京时间） |
-| `'0 10 * * *'` | 每天 18:00（北京时间） |
-| `'0 2 * * 1-5'` | 周一到周五 10:00（北京时间） |
+- 工作日北京时间 21:04 启动，22:34、23:34 检查是否漏发。凌晨 02:00 前允许处理前一晚的延迟任务。非交易日和其他时段自动跳过。调整 cron 时同步修改 `scripts/watchlist_issue.py` 的时段校验。
+- `watchlist-discovery` 生成独立加密预览。`watchlist-prepare` 生成或恢复正式稿并核实群聊，不发消息。`watchlist-publish` 尝试投递。后两者必须填写最近已收盘交易日 `trading_date`，例如 `2026-12-11`。跨日补发标明实际发送时间，资讯可能包含收盘后更新。
+- 正式稿及历史存为 `watchlist-private-v2`，投递回执存为 `watchlist-receipt-v2`，保留 30 天。用同一密钥和 `scripts.watchlist_issue.unpack(归档名, ZIP字节)` 可离线读取。无回执时优先恢复同日原稿，发卡前再按应用与期号核对群消息。临时网络错误最多尝试三次。
 
 ### 修改自选股
 
@@ -487,7 +476,7 @@ git push
 ### 常见问题
 
 **Q: 为什么定时任务没有执行？**
-A: GitHub Actions 定时任务可能有 5-15 分钟延迟，且仅在仓库有活动时才触发。长时间无 commit 可能导致 workflow 被禁用。
+A: GitHub Actions 高峰时可能延迟或丢弃调度。先查看工作流是否启用，再查看运行记录中的交易日和回执。
 
 **Q: 如何查看历史报告？**
 A: Actions → 选择运行记录 → Artifacts → 下载 `analysis-reports-xxx`

@@ -3,7 +3,8 @@ name: 每日股票分析
 on:
   # 定时触发 - 工作日北京时间 21:04
   schedule:
-    - cron: '4 13 * * 1-5'   # 北京时间周一~周五21:04
+    - cron: '4 13 * * 1-5'
+    - cron: '34 14,15 * * 1-5'  # 22:34、23:34 仅补缺
   
   # 手动触发
   workflow_dispatch:
@@ -17,7 +18,13 @@ on:
           - full          # 完整分析（股票+大盘）
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
-          - watchlist-discovery  # 自选与发现 HTML 预览
+          - watchlist-discovery  # 隔离预览，不发群
+          - watchlist-prepare    # 正式生成、加密留存、验证群聊，不发送
+          - watchlist-publish    # 补发最近一个已收盘交易日
+      trading_date:
+        description: '准备或补发时必填最近一个已收盘交易日 YYYY-MM-DD'
+        required: false
+        type: string
       force_run:
         description: '强制运行（跳过交易日检查）'
         required: false
@@ -29,18 +36,29 @@ concurrency:
   group: stock-analysis
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   analyze:
+    environment: ${{ (github.event_name == 'schedule' || startsWith(inputs.mode, 'watchlist-')) && 'stock-daily' || 'stock-analysis' }}
+    env:
+      ISSUE_MODE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.mode }}
+      IS_ISSUE: ${{ github.event_name == 'schedule' || startsWith(inputs.mode, 'watchlist-') }}
     runs-on: ubuntu-latest
     # 添加超时限制，防止任务卡死
     timeout-minutes: ${{ fromJSON(vars.ANALYSIS_TIMEOUT_MINUTES || '30') }}
     
     steps:
       - name: 随机延迟（避免固定时间访问）
+        if: env.IS_ISSUE != 'true'
         run: sleep $((RANDOM % 60))  # 随机延迟0-60秒启动
       
       - name: 检出代码
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       
       - name: 设置 Python 环境
         uses: actions/setup-python@v6
@@ -57,16 +75,17 @@ jobs:
         run: |
           mkdir -p data logs reports
       
-      - name: 恢复本分支的推荐历史
-        if: github.event_name == 'schedule' || github.event.inputs.mode == 'watchlist-discovery'
-        uses: actions/cache@v4
-        with:
-          path: data/watchlist-digest/history.json
-          key: watchlist-history-v1-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            watchlist-history-v1-${{ github.ref_name }}-
+      - name: 确认交易日、回执与加密存档
+        id: issue
+        if: env.IS_ISSUE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DAY: ${{ inputs.trading_date }}
+          WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
+        run: python -m scripts.watchlist_issue prepare
 
       - name: 执行股票分析
+        if: env.IS_ISSUE != 'true' || steps.issue.outputs.action == 'generate'
         env:
           # ==========================================
           # AI 配置
@@ -357,7 +376,7 @@ jobs:
           # ==========================================
           # 自选股配置
           # ==========================================
-          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST || '600519' }}
+          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST || (env.IS_ISSUE != 'true' && '600519') || '' }}
           MARKET_REVIEW_REGION: ${{ vars.MARKET_REVIEW_REGION || secrets.MARKET_REVIEW_REGION || 'cn' }}
           MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
           
@@ -396,7 +415,7 @@ jobs:
           fi
 
           # 判断运行模式
-          MODE="${{ github.event.inputs.mode || 'watchlist-discovery' }}"
+          MODE="$ISSUE_MODE"
           
           echo "=========================================="
           echo "🚀 A股自选股智能分析系统"
@@ -455,7 +474,11 @@ jobs:
           echo "  ntfy: $([ -n "$NTFY_URL" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
           echo "  Gotify: $([ -n "$GOTIFY_URL" ] && [ -n "$GOTIFY_TOKEN" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
           echo "  企业微信: $([ -n "$WECHAT_WEBHOOK_URL" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
-          echo "  飞书: $( ([ -n "$FEISHU_WEBHOOK_URL" ] || ([ -n "$FEISHU_APP_ID" ] && [ -n "$FEISHU_APP_SECRET" ] && [ -n "$FEISHU_CHAT_ID" ]) ) && echo '✅ 已配置' || echo '⚪ 未配置')"
+          if [ "$IS_ISSUE" = "true" ]; then
+            echo "  飞书群认证由投递步骤单独检查"
+          else
+            echo "  飞书: $( ([ -n "$FEISHU_WEBHOOK_URL" ] || ([ -n "$FEISHU_APP_ID" ] && [ -n "$FEISHU_APP_SECRET" ] && [ -n "$FEISHU_CHAT_ID" ]) ) && echo '✅ 已配置' || echo '⚪ 未配置')"
+          fi
           echo "  Telegram: $([ -n "$TELEGRAM_BOT_TOKEN" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
           echo "  Discord: $([ -n "$DISCORD_WEBHOOK_URL" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
           echo "  AstrBot: $([ -n "$ASTRBOT_URL" ] && echo '✅ 已配置' || echo '⚪ 未配置')"
@@ -471,13 +494,12 @@ jobs:
           fi
 
           # 执行分析
-          if [ "$MODE" = "watchlist-discovery" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-              python -m src.core.watchlist_digest > logs/watchlist-generation.log 2>&1
-              python -m scripts.publish_watchlist_cards
-            else
-              python -m src.core.watchlist_digest
-            fi
+          if [ "$IS_ISSUE" = "true" ]; then
+            if [ -z "$STOCK_LIST" ]; then echo "::error::Missing STOCK_LIST"; exit 1; fi
+            python -m src.core.watchlist_digest > logs/watchlist-generation.log 2>&1 || {
+              echo "::error::Watchlist generation failed. No report was sent."
+              exit 1
+            }
           elif [ "$MODE" = "market-only" ]; then
             python main.py --market-review $FORCE_RUN_ARG
           elif [ "$MODE" = "stocks-only" ]; then
@@ -486,9 +508,49 @@ jobs:
             python main.py $FORCE_RUN_ARG
           fi
       
+      - name: 加密本期日报及跟踪记录
+        if: steps.issue.outputs.action == 'generate'
+        env:
+          ISSUE_DAY: ${{ steps.issue.outputs.day }}
+          WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
+        run: python -m scripts.watchlist_issue archive
+
+      - name: 留存密文
+        if: steps.issue.outputs.action == 'generate'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ inputs.mode == 'watchlist-discovery' && 'watchlist-preview' || 'watchlist-private-v2' }}
+          path: private/*.box
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 验证飞书群并按运行模式投递
+        if: steps.issue.outputs.day != '' && steps.issue.outputs.action != 'skip' && inputs.mode != 'watchlist-discovery'
+        env:
+          ISSUE_DAY: ${{ steps.issue.outputs.day }}
+          FEISHU_APP_ID: ${{ secrets.WATCHLIST_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.WATCHLIST_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.WATCHLIST_CHAT_ID }}
+          WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
+        run: |
+          case "$ISSUE_MODE" in
+            schedule|watchlist-publish) python -m scripts.publish_watchlist_cards ;;
+            watchlist-prepare) python -m scripts.publish_watchlist_cards --check-only ;;
+            *) exit 1 ;;
+          esac
+
+      - name: 保存加密回执
+        if: steps.issue.outputs.day != '' && steps.issue.outputs.action != 'skip' && (github.event_name == 'schedule' || inputs.mode == 'watchlist-publish')
+        uses: actions/upload-artifact@v6
+        with:
+          name: watchlist-receipt-v2
+          path: private/watchlist-receipt-v2.box
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 上传分析报告
         uses: actions/upload-artifact@v6
-        if: always() && github.event_name != 'schedule' && github.event.inputs.mode != 'watchlist-discovery'
+        if: always() && env.IS_ISSUE != 'true'
         with:
           name: analysis-reports-${{ github.run_number }}
           path: |
@@ -496,20 +558,8 @@ jobs:
             logs/
           retention-days: 30
 
-      - name: 上传自选与发现日报
-        if: always() && github.event_name != 'schedule' && github.event.inputs.mode == 'watchlist-discovery'
-        uses: actions/upload-artifact@v6
-        with:
-          name: watchlist-discovery-${{ github.run_number }}
-          path: |
-            reports/watchlist-*.html
-            reports/watchlist-*.txt
-            reports/watchlist-*.cards.json
-          if-no-files-found: error
-          retention-days: 30
-      
       - name: 显示运行结果
-        if: always() && github.event_name != 'schedule'
+        if: always() && env.IS_ISSUE != 'true'
         run: |
           echo ""
           echo "=========================================="

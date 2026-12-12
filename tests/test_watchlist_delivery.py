@@ -1,0 +1,134 @@
+"""Regression checks for the scheduled and manual close-of-day paths."""
+import base64
+import io
+import json
+import os
+import subprocess
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import requests
+import yaml
+from nacl.exceptions import CryptoError
+
+from scripts import publish_watchlist_cards as sender
+from scripts import watchlist_issue as issue
+
+
+DAY = "2026-12-11"
+
+
+@pytest.mark.parametrize("stamp,day", [
+    ("2026-12-11T06:32:14Z", None), ("2026-12-11T13:03:59Z", None),
+    ("2026-12-11T13:04:00Z", DAY), ("2026-12-11T14:34:00Z", DAY),
+    ("2026-12-11T15:34:00Z", DAY), ("2026-12-11T16:30:00Z", DAY),
+    ("2026-12-12T13:04:00Z", None), ("2026-10-01T13:04:00Z", None),
+])
+def test_session_window(stamp, day):
+    assert issue.choose_day(datetime.fromisoformat(stamp), "schedule", None) == day
+
+
+def test_backfill_requires_latest_close():
+    now = datetime.fromisoformat("2026-12-12T11:45:00+08:00")
+    assert issue.choose_day(now, "watchlist-publish", DAY) == DAY
+    for expected in ("", "2026-12-10", "2026-12-12"):
+        with pytest.raises(ValueError):
+            issue.choose_day(now, "watchlist-publish", expected)
+
+
+def test_encrypted_handoff_and_dedup(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WATCHLIST_ARCHIVE_KEY", base64.b64encode(os.urandom(32)).decode())
+    issue.HISTORY.parent.mkdir(parents=True)
+    issue.HISTORY.write_text(json.dumps({DAY: {"picks": []}}))
+    Path("reports").mkdir()
+    for file in issue.paths(DAY).values():
+        file.write_text('["private stock"]')
+    issue.archive(DAY, False)
+    name = issue.ARCHIVE + ".box"
+    ciphertext = (Path("private") / name).read_bytes()
+    assert b"private stock" not in ciphertext
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(name, ciphertext)
+    decoded = issue.unpack(issue.ARCHIVE, buf.getvalue())
+    with pytest.raises(CryptoError):
+        issue.box().decrypt(ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]))
+    data = {issue.ARCHIVE: decoded}
+    monkeypatch.setattr(issue, "latest", data.get)
+    for file in issue.paths(DAY).values():
+        file.unlink()
+    assert issue.plan(DAY, "schedule") == "restore"
+    assert all(p.read_text() == '["private stock"]' for p in issue.paths(DAY).values())
+    data[issue.RECEIPT] = {"day": DAY, "receipts": ["om_fake"]}
+    assert issue.plan(DAY, "watchlist-publish") == "skip"
+    assert issue.plan("2026-12-14", "schedule") == "generate"
+    assert issue.plan(DAY, "watchlist-discovery") == "generate"
+
+
+def test_group_must_match_both_id_and_name(monkeypatch):
+    for k in ["APP_ID", "APP_SECRET", "CHAT_ID"]:
+        monkeypatch.setenv("FEISHU_" + k, "configured")
+    monkeypatch.setattr(sender, "GROUP_NAME_DIGEST", sender.hashlib.sha256(b"approved").hexdigest())
+    groups = [{"name": "approved", "chat_id": "wrong"}, {"name": "other", "chat_id": "configured"}]
+    monkeypatch.setattr(sender, "api", lambda *a, **kw: {"tenant_access_token": "fake", "data": {"items": groups}})
+    with pytest.raises(ValueError, match="do not match"):
+        sender.authenticate()
+    groups.append({"name": "approved", "chat_id": "configured"})
+    assert sender.authenticate()[1] == "configured"
+    monkeypatch.delenv("FEISHU_APP_SECRET")
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        sender.authenticate()
+
+
+def test_retry_preserves_id_and_marks_backfill(monkeypatch):
+    monkeypatch.setattr(sender, "find_receipts", lambda *a: {})
+    monkeypatch.setattr(sender.time, "sleep", lambda delay: None)
+    calls = []
+
+    def request(*args, **kwargs):
+        calls.append(kwargs["json"])
+        if len(calls) == 1:
+            raise requests.Timeout()
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"code":0,"data":{"message_id":"ok"}}'
+        return response
+
+    monkeypatch.setattr(requests, "request", request)
+    card = {"header": {"title": {}, "subtitle": {}}}
+    now = datetime(2026, 12, 12, 11, 42, tzinfo=issue.TZ)
+    assert sender.deliver(DAY, [card], {}, "chat", now) == ["ok"]
+    assert len(calls) == 2 and calls[0]["uuid"] == calls[1]["uuid"]
+    assert "2026-12-12 11:42 补发" in calls[0]["content"]
+    monkeypatch.setattr(sender, "find_receipts", lambda *a: {"ok": calls[0]["content"]})
+    assert sender.deliver(DAY, [card], {}, "chat", now) == ["ok"]
+    assert len(calls) == 2
+
+
+def test_production_artifact_rejects_non_main_or_fork(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    run = {"head_branch": "main", "head_repository_id": 2}
+    item = {"id": 2, "workflow_run": run, "expired": False, "name": issue.ARCHIVE}
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: json.dumps({"artifacts": [item]}))
+    assert issue.latest(issue.ARCHIVE) is None
+    run.update(head_branch="feature", head_repository_id=1)
+    assert issue.latest(issue.ARCHIVE) is None
+
+
+def test_workflow_archives_before_delivery_and_excludes_plaintext():
+    workflow = yaml.safe_load(Path(".github/workflows/00-daily-analysis.yml").read_text())
+    steps = workflow["jobs"]["analyze"]["steps"]
+    uploads = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact")]
+    assert [s["with"]["path"] for s in uploads[:2]] == ["private/*.box", "private/watchlist-receipt-v2.box"]
+    assert "env.IS_ISSUE != 'true'" in uploads[-1]["if"]
+    publish = next(s for s in steps if "scripts.publish_watchlist_cards" in s.get("run", ""))
+    assert steps.index(uploads[0]) < steps.index(publish) < steps.index(uploads[1])
+    assert "watchlist-prepare)" in publish["run"] and "--check-only" in publish["run"]
+    assert all("WATCHLIST_APP_SECRET" not in str(s) for s in steps if s is not publish)
+    for step in steps:
+        if "run" in step:
+            subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)

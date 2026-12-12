@@ -408,26 +408,15 @@ git push
 
 - Actions page shows run history
 - Click specific run record to view detailed logs
-- Analysis reports are saved as Artifacts for 30 days
+- Standard manual runs upload reports and logs. Use the encrypted watchlist modes below for private data on a public repository.
 
-### Schedule Details
+### Watchlist and discovery reports
 
-Default configuration: **Monday to Friday, 18:00 Beijing Time** auto-execution
+Restrict the `stock-daily` GitHub environment to the `main` branch. Set `WATCHLIST_APP_ID`, `WATCHLIST_APP_SECRET`, `WATCHLIST_CHAT_ID` and `WATCHLIST_ARCHIVE_KEY` as environment secrets. Keep a secure backup of the Base64-encoded 32-byte archive key before rotation. Configure the repository watchlist (`STOCK_LIST`), model and data sources. The app must list chats, read group messages and send cards. Both the chat ID and the group name digest must match.
 
-Modify time: Edit cron expression in `.github/workflows/00-daily-analysis.yml`:
-
-```yaml
-schedule:
-  - cron: '0 10 * * 1-5'  # UTC time, +8 = Beijing time
-```
-
-Common cron examples:
-| Expression | Description |
-|--------|------|
-| `'0 10 * * 1-5'` | Mon-Fri 18:00 (Beijing) |
-| `'30 7 * * 1-5'` | Mon-Fri 15:30 (Beijing) |
-| `'0 10 * * *'` | Daily 18:00 (Beijing) |
-| `'0 2 * * 1-5'` | Mon-Fri 10:00 (Beijing) |
+- Weekday runs start at 21:04 Shanghai time with recovery checks at 22:34 and 23:34. Runs delayed until before 02:00 can cover the previous evening. The session guard skips holidays and daytime runs. Keep the cron and the time guard in `scripts/watchlist_issue.py` aligned.
+- `watchlist-discovery` makes an isolated encrypted preview. `watchlist-prepare` stages or restores production reports and verifies chat access without sending. `watchlist-publish` delivers the report. The last two require the last completed session as `trading_date` (YYYY-MM-DD). Later deliveries show the actual time and may include later news.
+- The encrypted `watchlist-private-v2` report and history and `watchlist-receipt-v2` receipts are retained for 30 days. With the same archive key, use `scripts.watchlist_issue.unpack(name, zip_bytes)` to read them offline. Recovery restores the same issue and checks the bot's group history before sending. Transient network errors get up to three attempts.
 
 ### Modify Watchlist
 
@@ -443,7 +432,7 @@ git push
 ### FAQ
 
 **Q: Why isn't the scheduled task running?**
-A: GitHub Actions scheduled tasks may have 5-15 minute delays, and only trigger when repo has activity. Long periods without commits may cause workflow to be disabled.
+A: GitHub Actions may delay or drop scheduled jobs under load. Check the workflow state, session guard and receipts.
 
 **Q: How to view historical reports?**
 A: Actions → Select run record → Artifacts → Download `analysis-reports-xxx`
