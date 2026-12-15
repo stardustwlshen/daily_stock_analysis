@@ -1,9 +1,22 @@
 import json
 
-from src.core.watchlist_digest import previous_results, select_candidates, write_report
+from src.core.watchlist_digest import previous_results, select_candidates, tracking_due, write_report
 
 
 DAY = "2026-12-09"
+
+
+def test_missing_future_calendar_defers_tracking_only(tmp_path, monkeypatch):
+    import exchange_calendars as xcals
+
+    monkeypatch.chdir(tmp_path)
+    short = xcals.get_calendar("XSHG", start="2026-11-01", end="2026-12-10")
+    assert tracking_due(short, DAY) is None
+    history = {DAY: {"due": None, "picks": [{"name": "样例", "code": "000001"}]}}
+    rows = previous_results(history, "2026-12-10", lambda _: 1 / 0)
+    path = write_report("2026-12-10", [], {}, history, [], {}, [], rows)
+    assert "待日历更新" in path.read_text()
+    assert tracking_due(xcals.get_calendar("XSHG"), DAY) == "2026-12-16"
 
 
 def ranking(strategy, *codes, **extra):

@@ -19,10 +19,12 @@ on:
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
           - watchlist-discovery  # 隔离预览，不发群
+          - watchlist-auto       # 独立时钟，按指定到期日查缺投递
+          - watchlist-check      # 只查日历和加密记录，不生成、不发群
           - watchlist-prepare    # 正式生成、加密留存、验证群聊，不发送
           - watchlist-publish    # 补发最近一个已收盘交易日
       trading_date:
-        description: '准备或补发时必填最近一个已收盘交易日 YYYY-MM-DD'
+        description: 'YYYY-MM-DD。auto/check 填到期日，prepare/publish 填最近已收盘交易日'
         required: false
         type: string
       reviewed_cards:
@@ -85,8 +87,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_DAY: ${{ inputs.trading_date }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
           WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
         run: python -m scripts.watchlist_issue prepare
+
+      - name: 到期日休市
+        if: steps.issue.outputs.action == 'skip' && steps.issue.outputs.day == ''
+        run: echo 'No trading session on the due date.'
+
+      - name: 本期已有加密回执
+        if: steps.issue.outputs.action == 'skip' && steps.issue.outputs.day != ''
+        run: echo 'The due issue was already delivered.'
 
       - name: 执行股票分析
         if: env.IS_ISSUE != 'true' || steps.issue.outputs.action == 'generate'
@@ -529,7 +540,8 @@ jobs:
           retention-days: 30
 
       - name: 验证飞书群并按运行模式投递
-        if: steps.issue.outputs.day != '' && steps.issue.outputs.action != 'skip' && inputs.mode != 'watchlist-discovery'
+        if: (steps.issue.outputs.action == 'generate' || steps.issue.outputs.action == 'restore') && inputs.mode != 'watchlist-discovery'
+        id: delivery
         env:
           ISSUE_DAY: ${{ steps.issue.outputs.day }}
           FEISHU_APP_ID: ${{ secrets.WATCHLIST_APP_ID }}
@@ -538,13 +550,13 @@ jobs:
           WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
         run: |
           case "$ISSUE_MODE" in
-            schedule|watchlist-publish) python -m scripts.publish_watchlist_cards ;;
+            schedule|watchlist-auto|watchlist-publish) python -m scripts.publish_watchlist_cards ;;
             watchlist-prepare) python -m scripts.publish_watchlist_cards --check-only ;;
             *) exit 1 ;;
           esac
 
       - name: 保存加密回执
-        if: steps.issue.outputs.day != '' && steps.issue.outputs.action != 'skip' && (github.event_name == 'schedule' || inputs.mode == 'watchlist-publish')
+        if: steps.delivery.outcome == 'success' && inputs.mode != 'watchlist-prepare'
         uses: actions/upload-artifact@v6
         with:
           name: watchlist-receipt-v2

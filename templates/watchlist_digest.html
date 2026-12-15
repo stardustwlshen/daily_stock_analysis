@@ -35,7 +35,7 @@ header{border-top:5px solid var(--green);padding:24px 0 20px;border-bottom:1px s
 </section>
 <section><div class="head"><h2>往期推荐跟踪</h2><small>次日开盘至第 5 个交易日收盘</small></div>
 {% if tracking %}<div class="track"><table><thead><tr><th>入选日</th><th>标的</th><th>观察至</th><th>区间表现</th><th>相对沪深 300</th></tr></thead><tbody>
-{% for t in tracking %}<tr><td>{{ t.signal }}</td><td>{{ t.name }} · {{ t.code }}</td><td>{{ t.due }}</td>{% if t.outcome %}<td>{{ '%+.2f%%'|format(t.outcome.return_pct) }}</td><td>{{ '%+.2f'|format(t.outcome.excess_return_pct) }} 个百分点</td>{% else %}<td colspan="2">{{ '到期数据待补' if t.due<=day else '观察中' }}</td>{% endif %}</tr>{% endfor %}
+{% for t in tracking %}<tr><td>{{ t.signal }}</td><td>{{ t.name }} · {{ t.code }}</td><td>{{ t.due or '待日历更新' }}</td>{% if t.outcome %}<td>{{ '%+.2f%%'|format(t.outcome.return_pct) }}</td><td>{{ '%+.2f'|format(t.outcome.excess_return_pct) }} 个百分点</td>{% else %}<td colspan="2">{{ '到期数据待补' if t.due and t.due<=day else '观察中' }}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="empty">首份日报，尚无往期推荐。今天入选的股票从下一个交易日开盘起跟踪。</p>{% endif %}</section>
 <footer>行情与模型复核来自股票分析系统{% if models %}（{{ models|join('、') }}）{% endif %}。候选来自 <a href="{{ source }}">AlphaSift 当日 A 股纯规则榜</a>。规则排名和模型评分分别计算；跟踪结果为纸面表现。</footer>
 </main><script>

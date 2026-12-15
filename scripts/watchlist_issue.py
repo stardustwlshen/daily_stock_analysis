@@ -6,38 +6,46 @@ import json
 import os
 import subprocess
 import zipfile
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+import exchange_calendars as xcals
 from nacl.secret import SecretBox
 
+from scripts.watchlist_clock import TZ, due_date
 from src.core.trading_calendar import get_effective_trading_date
 
-TZ = ZoneInfo("Asia/Shanghai")
 HISTORY = Path("data/watchlist-digest/history.json")
 ARCHIVE = "watchlist-private-v2"
 RECEIPT = "watchlist-receipt-v2"
+AUTOMATIC = ("schedule", "watchlist-auto", "watchlist-check")
 
 
 def choose_day(now, mode, expected):
     now = now.astimezone(TZ)
+    if mode in AUTOMATIC:
+        target = due_date(now)
+        if mode != "schedule" and expected != target.isoformat():
+            raise ValueError("Clock request does not match the due Shanghai date")
+        # Do not use a fail-open calendar for unattended publication.
+        return target.isoformat() if xcals.get_calendar("XSHG").is_session(target) else None
     day = get_effective_trading_date("cn", now)
-    if mode == "schedule":
-        # Late runs may finish just after midnight. Never treat a daytime run as today's close.
-        target = now.date()
-        if now.time() < time(2):
-            target -= timedelta(days=1)
-        elif now.time() < time(21, 4):
-            return None
-        if day != target:
-            return None
-    elif mode in ("watchlist-publish", "watchlist-prepare"):
+    if mode in ("watchlist-publish", "watchlist-prepare"):
         if expected != day.isoformat():
             raise ValueError("Specify the most recent completed trading date, YYYY-MM-DD")
     elif mode != "watchlist-discovery":
         raise ValueError("Unknown watchlist mode")
     return day.isoformat()
+
+
+def guard_generation(day, now):
+    """The live pipeline cannot reconstruct yesterday after the next opening auction."""
+    local = now.astimezone(TZ)
+    if (local.date().isoformat() > day and local.time() >= time(9, 15)
+            and xcals.get_calendar("XSHG").is_session(local.date())):
+        raise RuntimeError(f"Missing safe pre-open draft for {day}; refusing to mix trading sessions")
+    if get_effective_trading_date("cn", local).isoformat() != day:
+        raise RuntimeError(f"Latest completed session no longer matches {day}")
 
 
 def box():
@@ -85,20 +93,29 @@ def paths(day):
     return {ext: Path(f"reports/watchlist-{day}.{ext}") for ext in ("txt", "html", "cards.json")}
 
 
-def plan(day, mode):
+def plan(day, mode, *, now=None):
     if not day:
         return "skip"
     box()
     preview = mode == "watchlist-discovery"
     if not preview:
         sent = latest(RECEIPT)
-        if sent and sent["day"] >= day and sent["receipts"]:
-            print(f"Already delivered through {sent['day']}, no resend.")
+        if sent and sent["day"] > day:
+            raise RuntimeError("Refusing to rewind the delivered issue")
+        if sent and sent["day"] == day:
+            receipts = sent["receipts"]
+            if not receipts or not all(receipts) or len(set(receipts)) != len(receipts):
+                raise RuntimeError("Invalid receipt archive")
+            if "cards" in sent and len(sent["cards"]) != len(receipts):
+                raise RuntimeError("Incomplete receipt archive")
+            print(f"Already delivered through {day}, no resend.")
             return "skip"
     issue = latest(ARCHIVE)
     if issue:
         if issue["day"] > day:
             raise RuntimeError("Refusing to rewind the production history")
+        if mode == "watchlist-check":
+            return "restore" if issue["day"] == day else "generate"
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(issue["history"]), encoding="utf-8")
         if issue["day"] == day and not preview:
@@ -106,6 +123,8 @@ def plan(day, mode):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(issue["reports"][ext], encoding="utf-8")
             return "restore"
+    if mode in ("schedule", "watchlist-auto"):
+        guard_generation(day, now or datetime.now(TZ))
     return "generate"
 
 
@@ -124,11 +143,22 @@ def main():
     args = parser.parse_args()
     mode = os.environ["ISSUE_MODE"]
     if args.action == "archive":
-        archive(date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat(), mode == "watchlist-discovery")
+        day = date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat()
+        if mode in AUTOMATIC:
+            guard_generation(day, datetime.now(TZ))
+        archive(day, mode == "watchlist-discovery")
         return
-    day = choose_day(datetime.now(TZ), mode, os.getenv("EXPECTED_DAY"))
-    action = plan(day, mode)
-    print(f"Shanghai session: {day or 'out of window or market closed'}, action: {action}")
+    now = datetime.now(TZ)
+    day = choose_day(now, mode, os.getenv("EXPECTED_DAY"))
+    if mode in AUTOMATIC:
+        print(f"Shanghai due: {due_date(now)}, local start: {now:%F %T}, "
+              f"clock: {os.getenv('SCHEDULE_CRON') or mode}")
+    action = plan(day, mode, now=now)
+    if mode == "watchlist-check":
+        print(f"Read-only check: {day or 'market closed'}, plan: {action}. No generation or send.")
+        action = "check"
+    else:
+        print(f"Shanghai session: {day or 'market closed'}, action: {action}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         print(f"day={day or ''}", file=out)
         print(f"action={action}", file=out)

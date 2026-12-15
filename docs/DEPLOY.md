@@ -458,7 +458,9 @@ git push
 
 在 GitHub 的 Environments 创建 `stock-daily`，仅允许 `main` 分支部署。设置环境 Secrets `WATCHLIST_APP_ID`、`WATCHLIST_APP_SECRET`、`WATCHLIST_CHAT_ID`、`WATCHLIST_ARCHIVE_KEY`。归档密钥使用 Base64 编码的 32 字节随机值，另行安全保管。更换前保留旧密钥和历史备份。仓库中需配置 `STOCK_LIST`、模型和数据源。机器人需能查看群列表及群消息并发送卡片，群 ID 和程序中的群名摘要必须同时匹配。
 
-- 工作日北京时间 21:04 启动，22:34、23:34 检查是否漏发。凌晨 02:00 前允许处理前一晚的延迟任务。非交易日和其他时段自动跳过。调整 cron 时同步修改 `scripts/watchlist_issue.py` 的时段校验。
+- GitHub 定时任务保留北京时间工作日 21:04、22:34、23:34。21:04 起核对当晚，之前只核对前一晚，以交易所日历判断是否出刊。次日若开市，09:15 集合竞价起只恢复已有同一期加密稿，无稿报错，避免把盘中行情写进昨天的日报。遇到尚未覆盖的未来第 5 个交易日，暂缓计算跟踪日期，等日历更新后补算。若当期日期本身无法核实，停止并报错。
+- **独立云端定时**。在 GitHub Actions 之外使用 Python 3.11 和已授权该仓库 Actions 读写的 GitHub CLI。先运行 `python scripts/watchlist_clock.py OWNER/REPO` 做只读演练（`watchlist-check` 会创建一次运行，核对日历和加密记录，不生成、不投递）。正式定时执行 `python scripts/watchlist_clock.py OWNER/REPO --deliver`，例如北京时间周一至周五 21:04、22:04、23:04 和周二至周六 08:04。仅通过 `workflow_dispatch` 向 `main` 传 `watchlist-auto` 与到期日 `trading_date`，无需向外部定时器提供飞书或归档密钥。
+- 外部脚本根据返回的运行编号检查结果。休市、已有回执、投递且保存回执分别返回 `market-closed`、`already-delivered`、`receipt-saved`。异常或超时返回非零，交给外部时钟告警。请求结果不明确时先查运行记录，勿连续重发。停用外部定时即可退回 GitHub 原生触发。
 - `watchlist-discovery` 生成独立加密预览。`watchlist-prepare` 生成或恢复正式稿并核实群聊，不发消息。`watchlist-publish` 尝试投递。后两者必须填写最近已收盘交易日 `trading_date`，例如 `2026-12-11`。跨日补发标明实际发送时间，资讯可能包含收盘后更新。
 - 正式稿及历史存为 `watchlist-private-v2`，投递回执存为 `watchlist-receipt-v2`，保留 30 天。用同一密钥和 `scripts.watchlist_issue.unpack(归档名, ZIP字节)` 可离线读取。无回执时优先恢复同日原稿，发卡前再按应用与期号核对群消息。临时网络错误最多尝试三次。
 

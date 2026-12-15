@@ -68,6 +68,17 @@ def select_candidates(runs, day, watch, recent):
     return picks, hits, notes
 
 
+def tracking_due(calendar, signal):
+    """Only a missing future session may defer tracking. The signal must be valid."""
+    from exchange_calendars.errors import RequestedSessionOutOfBounds
+
+    session = calendar.date_to_session(signal)
+    try:
+        return calendar.session_offset(session, 5).date().isoformat()
+    except RequestedSessionOutOfBounds:
+        return None
+
+
 def previous_results(history, day, fetch=fetch_day):
     """Revisit only published picks. Never expose an exit later than the report."""
     rows = []
@@ -76,7 +87,7 @@ def previous_results(history, day, fetch=fetch_day):
             continue
         due = record["due"]
         unsettled = [p for p in record["picks"] if not p.get("outcome")]
-        if due <= day and unsettled:
+        if due and due <= day and unsettled:
             try:
                 runs = {r["run_id"]: r for r in fetch(signal)}
                 for p in unsettled:
@@ -225,10 +236,13 @@ def main():
     day = get_effective_trading_date("cn").isoformat()
     session = calendar.date_to_session(day)
     recent_since = calendar.session_offset(session, -5).date().isoformat()
-    due = calendar.session_offset(session, 5).date().isoformat()
+    due = tracking_due(calendar, day)
     history = json.loads(STATE.read_text()) if STATE.exists() else {}
     cutoff = (date.fromisoformat(day) - timedelta(days=60)).isoformat()
     history = {k: v for k, v in history.items() if k >= cutoff}
+    for signal, record in history.items():
+        if record.get("due") is None:
+            record["due"] = tracking_due(calendar, signal)
     recent = {p["code"] for k, v in history.items() if recent_since <= k < day for p in v["picks"]}
     notes = []
     try:
