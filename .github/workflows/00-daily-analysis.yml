@@ -1,12 +1,7 @@
 name: 每日股票分析
 
 on:
-  # 定时触发 - 工作日北京时间 21:04
-  schedule:
-    - cron: '4 13 * * 1-5'
-    - cron: '34 14,15 * * 1-5'  # 22:34、23:34 仅补缺
-  
-  # 手动触发
+  # watchlist-clock.yml 依据实际启动时间分派备稿、投递与只读核查。
   workflow_dispatch:
     inputs:
       mode:
@@ -19,12 +14,13 @@ on:
           - market-only   # 仅大盘复盘
           - stocks-only   # 仅股票分析
           - watchlist-discovery  # 隔离预览，不发群
+          - watchlist-stage      # 当晚备稿，验证群聊，不投递
           - watchlist-auto       # 独立时钟，按指定到期日查缺投递
-          - watchlist-check      # 只查日历和加密记录，不生成、不发群
+          - watchlist-check      # 核实日历、加密记录和飞书回执，不生成、不发群
           - watchlist-prepare    # 正式生成、加密留存、验证群聊，不发送
           - watchlist-publish    # 补发最近一个已收盘交易日
       trading_date:
-        description: 'YYYY-MM-DD。auto/check 填到期日，prepare/publish 填最近已收盘交易日'
+        description: 'YYYY-MM-DD。stage 填当天，auto/check 填到期日，prepare/publish 填最近已收盘交易日'
         required: false
         type: string
       reviewed_cards:
@@ -48,10 +44,10 @@ permissions:
 
 jobs:
   analyze:
-    environment: ${{ (github.event_name == 'schedule' || startsWith(inputs.mode, 'watchlist-')) && 'stock-daily' || 'stock-analysis' }}
+    environment: ${{ startsWith(inputs.mode, 'watchlist-') && 'stock-daily' || 'stock-analysis' }}
     env:
-      ISSUE_MODE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.mode }}
-      IS_ISSUE: ${{ github.event_name == 'schedule' || startsWith(inputs.mode, 'watchlist-') }}
+      ISSUE_MODE: ${{ inputs.mode }}
+      IS_ISSUE: ${{ startsWith(inputs.mode, 'watchlist-') }}
     runs-on: ubuntu-latest
     # 添加超时限制，防止任务卡死
     timeout-minutes: ${{ fromJSON(vars.ANALYSIS_TIMEOUT_MINUTES || '30') }}
@@ -87,9 +83,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_DAY: ${{ inputs.trading_date }}
-          SCHEDULE_CRON: ${{ github.event.schedule }}
           WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
         run: python -m scripts.watchlist_issue prepare
+
+      - name: 只读核对飞书历史回执
+        if: steps.issue.outputs.action == 'check'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FEISHU_APP_ID: ${{ secrets.WATCHLIST_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.WATCHLIST_APP_SECRET }}
+          FEISHU_CHAT_ID: ${{ secrets.WATCHLIST_CHAT_ID }}
+          WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
+        run: python -m scripts.publish_watchlist_cards --check-only
 
       - name: 到期日休市
         if: steps.issue.outputs.action == 'skip' && steps.issue.outputs.day == ''
@@ -550,13 +555,17 @@ jobs:
           WATCHLIST_ARCHIVE_KEY: ${{ secrets.WATCHLIST_ARCHIVE_KEY }}
         run: |
           case "$ISSUE_MODE" in
-            schedule|watchlist-auto|watchlist-publish) python -m scripts.publish_watchlist_cards ;;
-            watchlist-prepare) python -m scripts.publish_watchlist_cards --check-only ;;
+            watchlist-auto|watchlist-publish) python -m scripts.publish_watchlist_cards ;;
+            watchlist-stage|watchlist-prepare) python -m scripts.publish_watchlist_cards --check-only ;;
             *) exit 1 ;;
           esac
 
+      - name: 已验证待发稿
+        if: steps.delivery.outcome == 'success' && (inputs.mode == 'watchlist-stage' || inputs.mode == 'watchlist-prepare')
+        run: echo 'Encrypted draft verified. No message sent.'
+
       - name: 保存加密回执
-        if: steps.delivery.outcome == 'success' && inputs.mode != 'watchlist-prepare'
+        if: steps.delivery.outcome == 'success' && (inputs.mode == 'watchlist-auto' || inputs.mode == 'watchlist-publish')
         uses: actions/upload-artifact@v6
         with:
           name: watchlist-receipt-v2

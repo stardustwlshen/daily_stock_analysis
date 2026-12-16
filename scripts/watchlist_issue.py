@@ -6,25 +6,25 @@ import json
 import os
 import subprocess
 import zipfile
-from datetime import date, datetime, time
+from datetime import date, datetime
 from pathlib import Path
 
 import exchange_calendars as xcals
 from nacl.secret import SecretBox
 
-from scripts.watchlist_clock import TZ, due_date
+from scripts.watchlist_clock import AUCTION, TZ, due_date
 from src.core.trading_calendar import get_effective_trading_date
 
 HISTORY = Path("data/watchlist-digest/history.json")
 ARCHIVE = "watchlist-private-v2"
 RECEIPT = "watchlist-receipt-v2"
-AUTOMATIC = ("schedule", "watchlist-auto", "watchlist-check")
+AUTOMATIC = ("schedule", "watchlist-auto", "watchlist-check", "watchlist-stage")
 
 
 def choose_day(now, mode, expected):
     now = now.astimezone(TZ)
     if mode in AUTOMATIC:
-        target = due_date(now)
+        target = now.date() if mode == "watchlist-stage" else due_date(now)
         if mode != "schedule" and expected != target.isoformat():
             raise ValueError("Clock request does not match the due Shanghai date")
         # Do not use a fail-open calendar for unattended publication.
@@ -38,14 +38,18 @@ def choose_day(now, mode, expected):
     return day.isoformat()
 
 
+def expired(day, now):
+    local = now.astimezone(TZ)
+    if (local.date().isoformat() > day and local.time() >= AUCTION
+            and xcals.get_calendar("XSHG").is_session(local.date())):
+        return True
+    return get_effective_trading_date("cn", local).isoformat() != day
+
+
 def guard_generation(day, now):
     """The live pipeline cannot reconstruct yesterday after the next opening auction."""
-    local = now.astimezone(TZ)
-    if (local.date().isoformat() > day and local.time() >= time(9, 15)
-            and xcals.get_calendar("XSHG").is_session(local.date())):
+    if expired(day, now):
         raise RuntimeError(f"Missing safe pre-open draft for {day}; refusing to mix trading sessions")
-    if get_effective_trading_date("cn", local).isoformat() != day:
-        raise RuntimeError(f"Latest completed session no longer matches {day}")
 
 
 def box():
@@ -110,12 +114,15 @@ def plan(day, mode, *, now=None):
                 raise RuntimeError("Incomplete receipt archive")
             print(f"Already delivered through {day}, no resend.")
             return "skip"
+    now = now or datetime.now(TZ)
     issue = latest(ARCHIVE)
+    if mode == "watchlist-check":
+        if issue and issue["day"] == day:
+            return "restore"
+        return "expired" if expired(day, now) else "generate"
     if issue:
         if issue["day"] > day:
             raise RuntimeError("Refusing to rewind the production history")
-        if mode == "watchlist-check":
-            return "restore" if issue["day"] == day else "generate"
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(issue["history"]), encoding="utf-8")
         if issue["day"] == day and not preview:
@@ -123,8 +130,8 @@ def plan(day, mode, *, now=None):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(issue["reports"][ext], encoding="utf-8")
             return "restore"
-    if mode in ("schedule", "watchlist-auto"):
-        guard_generation(day, now or datetime.now(TZ))
+    if not preview:
+        guard_generation(day, now)
     return "generate"
 
 
@@ -144,17 +151,19 @@ def main():
     mode = os.environ["ISSUE_MODE"]
     if args.action == "archive":
         day = date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat()
-        if mode in AUTOMATIC:
+        if mode != "watchlist-discovery":
             guard_generation(day, datetime.now(TZ))
         archive(day, mode == "watchlist-discovery")
         return
     now = datetime.now(TZ)
     day = choose_day(now, mode, os.getenv("EXPECTED_DAY"))
     if mode in AUTOMATIC:
-        print(f"Shanghai due: {due_date(now)}, local start: {now:%F %T}, "
+        print(f"Shanghai target: {day or 'market closed'}, local start: {now:%F %T}, "
               f"clock: {os.getenv('SCHEDULE_CRON') or mode}")
     action = plan(day, mode, now=now)
     if mode == "watchlist-check":
+        if action == "expired":
+            print(f"::warning::No draft or receipt for {day}. Live regeneration is unsafe.")
         print(f"Read-only check: {day or 'market closed'}, plan: {action}. No generation or send.")
         action = "check"
     else:

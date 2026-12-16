@@ -458,9 +458,10 @@ git push
 
 在 GitHub 的 Environments 创建 `stock-daily`，仅允许 `main` 分支部署。设置环境 Secrets `WATCHLIST_APP_ID`、`WATCHLIST_APP_SECRET`、`WATCHLIST_CHAT_ID`、`WATCHLIST_ARCHIVE_KEY`。归档密钥使用 Base64 编码的 32 字节随机值，另行安全保管。更换前保留旧密钥和历史备份。仓库中需配置 `STOCK_LIST`、模型和数据源。机器人需能查看群列表及群消息并发送卡片，群 ID 和程序中的群名摘要必须同时匹配。
 
-- GitHub 定时任务保留北京时间工作日 21:04、22:34、23:34。21:04 起核对当晚，之前只核对前一晚，以交易所日历判断是否出刊。次日若开市，09:15 集合竞价起只恢复已有同一期加密稿，无稿报错，避免把盘中行情写进昨天的日报。遇到尚未覆盖的未来第 5 个交易日，暂缓计算跟踪日期，等日历更新后补算。若当期日期本身无法核实，停止并报错。
-- **独立云端定时**。在 GitHub Actions 之外使用 Python 3.11 和已授权该仓库 Actions 读写的 GitHub CLI。先运行 `python scripts/watchlist_clock.py OWNER/REPO` 做只读演练（`watchlist-check` 会创建一次运行，核对日历和加密记录，不生成、不投递）。正式定时执行 `python scripts/watchlist_clock.py OWNER/REPO --deliver`，例如北京时间周一至周五 21:04、22:04、23:04 和周二至周六 08:04。仅通过 `workflow_dispatch` 向 `main` 传 `watchlist-auto` 与到期日 `trading_date`，无需向外部定时器提供飞书或归档密钥。
-- 外部脚本根据返回的运行编号检查结果。休市、已有回执、投递且保存回执分别返回 `market-closed`、`already-delivered`、`receipt-saved`。异常或超时返回非零，交给外部时钟告警。请求结果不明确时先查运行记录，勿连续重发。停用外部定时即可退回 GitHub 原生触发。
+- `watchlist-clock.yml` 按实际启动时的北京时间选择任务。工作日 18:54、19:54 触发当日备稿，21:04 开始投递，22:34、23:34 和次日 01:19、05:19、08:04 查缺。工作日 14:49 只读核查。计划时间可能受队列影响。可在 Actions 手动运行「股票日报定时检查」，无需在个人电脑上常驻进程。
+- 18:45 至 21:04 前使用 `watchlist-stage`，只生成或恢复当天的加密稿并验证群聊。21:04 至次日 09:15 前使用 `watchlist-auto`，先查期号和回执，优先恢复原稿。两种模式都按交易所日历跳过休市日。09:15 至 18:45 前只执行 `watchlist-check`，对照最近一次加密回执和飞书群里的实际消息。缺稿且已过安全时段标记为 `expired`。次一交易日集合竞价开始后，手动补发也只能使用已有原稿。未来第 5 个交易日超出日历时暂缓计算，无法核实当期日期时停止。
+- 定时任务只用仓库临时令牌调度 `main` 分支的 `00-daily-analysis.yml`，不读取业务密钥。工作流按编号核验具体结果。备稿、已有回执、新回执和只读核查分别为 `draft-ready`、`already-delivered`、`receipt-saved` 和 `check-only`。后者不代表当期已投递。分派请求不自动重发，读取状态时允许重试。
+- 外部定时器可调用同一脚本。使用 Python 3.11 和已授权该仓库 Actions 读写的 GitHub CLI 运行 `python scripts/watchlist_clock.py OWNER/REPO` 只读核查。加 `--deliver` 根据实际时间执行对应操作。停用自动调度时在 Actions 禁用 `watchlist-clock.yml` 并停用另行配置的外部定时器。
 - `watchlist-discovery` 生成独立加密预览。`watchlist-prepare` 生成或恢复正式稿并核实群聊，不发消息。`watchlist-publish` 尝试投递。后两者必须填写最近已收盘交易日 `trading_date`，例如 `2026-12-11`。跨日补发标明实际发送时间，资讯可能包含收盘后更新。
 - 正式稿及历史存为 `watchlist-private-v2`，投递回执存为 `watchlist-receipt-v2`，保留 30 天。用同一密钥和 `scripts.watchlist_issue.unpack(归档名, ZIP字节)` 可离线读取。无回执时优先恢复同日原稿，发卡前再按应用与期号核对群消息。临时网络错误最多尝试三次。
 

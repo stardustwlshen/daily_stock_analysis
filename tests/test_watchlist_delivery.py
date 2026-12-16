@@ -24,7 +24,7 @@ DAY = "2026-12-11"
 
 
 @pytest.mark.parametrize("deliver,steps,result", [
-    (False, ["确认交易日、回执与加密存档"], "check-only"),
+    (False, ["确认交易日、回执与加密存档", "只读核对飞书历史回执"], "check-only"),
     (True, ["到期日休市"], "market-closed"),
     (True, ["本期已有加密回执"], "already-delivered"),
     (True, ["验证飞书群并按运行模式投递", "保存加密回执"], "receipt-saved"),
@@ -241,10 +241,13 @@ def test_workflow_archives_before_delivery_and_excludes_plaintext():
     uploads = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact")]
     assert [s["with"]["path"] for s in uploads[:2]] == ["private/*.box", "private/watchlist-receipt-v2.box"]
     assert "env.IS_ISSUE != 'true'" in uploads[-1]["if"]
-    publish = next(s for s in steps if "scripts.publish_watchlist_cards" in s.get("run", ""))
+    publish = next(s for s in steps if s.get("id") == "delivery")
+    audit = next(s for s in steps if s.get("name") == "只读核对飞书历史回执")
+    assert audit["if"] == "steps.issue.outputs.action == 'check'"
+    assert audit["run"] == "python -m scripts.publish_watchlist_cards --check-only"
     assert steps.index(uploads[0]) < steps.index(publish) < steps.index(uploads[1])
     assert "watchlist-prepare)" in publish["run"] and "--check-only" in publish["run"]
-    assert all("WATCHLIST_APP_SECRET" not in str(s) for s in steps if s is not publish)
+    assert all("WATCHLIST_APP_SECRET" not in str(s) for s in steps if s not in (publish, audit))
     for step in steps:
         if "run" in step:
             subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
@@ -262,3 +265,145 @@ def test_review_must_be_authenticated_and_bound_to_staged_issue(monkeypatch):
         sender.reviewed_cards(DAY, raw + b" ", package)
     with pytest.raises(CryptoError):
         sender.reviewed_cards(DAY, raw, base64.b64encode(b"?" * 50))
+
+
+@pytest.mark.parametrize("time,mode,day", [
+    ("2026-12-15T10:45:24Z", "watchlist-stage", "2026-12-15"),
+    ("2026-12-15T11:36:00Z", "watchlist-stage", "2026-12-15"),
+    ("2026-12-15T13:03:59Z", "watchlist-stage", "2026-12-15"),
+    ("2026-12-15T13:04:00Z", "watchlist-auto", "2026-12-15"),
+    ("2026-12-15T16:00:00Z", "watchlist-auto", "2026-12-15"),
+    ("2026-12-16T01:14:59Z", "watchlist-auto", "2026-12-15"),
+    ("2026-12-16T01:15:00Z", "watchlist-check", "2026-12-15"),
+    ("2026-12-16T06:28:03Z", "watchlist-check", "2026-12-15"),
+    ("2026-12-16T10:44:59Z", "watchlist-check", "2026-12-15"),
+    ("2026-12-16T10:45:00Z", "watchlist-stage", "2026-12-16"),
+])
+def test_clock_routes_by_actual_arrival(time, mode, day):
+    now = datetime.fromisoformat(time)
+    actual, target = clock.request_for(now, deliver=True)
+    assert (actual, target.isoformat()) == (mode, day)
+    assert issue.choose_day(now, actual, target.isoformat()) == day
+    assert clock.request_for(now, deliver=False)[0] == "watchlist-check"
+
+
+def test_arrivals_after_the_auction_cannot_recreate_yesterday(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WATCHLIST_ARCHIVE_KEY", base64.b64encode(os.urandom(32)).decode())
+    monkeypatch.setattr(issue, "latest", lambda _: None)
+    now = datetime.fromisoformat("2026-12-16T06:28:03Z")
+    assert issue.plan("2026-12-15", "watchlist-check", now=now) == "expired"
+    for mode in ["watchlist-publish", "watchlist-prepare", "watchlist-auto"]:
+        with pytest.raises(RuntimeError, match="mix trading sessions"):
+            issue.plan("2026-12-15", mode, now=now)
+    with pytest.raises(ValueError, match="due Shanghai"):
+        issue.choose_day(now, "watchlist-stage", "2026-12-15")
+    assert issue.choose_day(datetime.fromisoformat("2026-10-01T11:00Z"), "watchlist-stage", "2026-10-01") is None
+
+
+def test_clock_can_only_dispatch_a_protected_main_job():
+    workflow = yaml.safe_load(Path(".github/workflows/watchlist-clock.yml").read_text())
+    daily = yaml.safe_load(Path(".github/workflows/00-daily-analysis.yml").read_text())
+    triggers = workflow[True]
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert "schedule" not in daily[True]
+    assert "4 13 * * 1-5" in [row["cron"] for row in triggers["schedule"]]
+    assert workflow["permissions"] == {"actions": "write", "contents": "read"}
+    job = workflow["jobs"]["tick"]
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+    assert "environment" not in job and "secrets." not in str(job)
+    assert "--deliver" in job["steps"][-1]["run"]
+    assert daily["permissions"] == {"actions": "read", "contents": "read"}
+    steps = daily["jobs"]["analyze"]["steps"]
+    delivery = next(step for step in steps if step.get("id") == "delivery")
+    assert "watchlist-stage|watchlist-prepare) python -m scripts.publish_watchlist_cards --check-only" in delivery["run"]
+    assert "watchlist-auto|watchlist-publish) python -m scripts.publish_watchlist_cards ;;" in delivery["run"]
+    receipt = next(step for step in steps if step.get("name") == "保存加密回执")
+    assert "watchlist-stage" not in receipt["if"] and "watchlist-auto" in receipt["if"]
+
+
+def test_stage_restore_send_and_audit_real_payloads(tmp_path, monkeypatch):
+    from src.core.watchlist_digest import write_report
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WATCHLIST_ARCHIVE_KEY", base64.b64encode(os.urandom(32)).decode())
+    day = "2026-12-15"
+    monkeypatch.setenv("ISSUE_DAY", day)
+    monkeypatch.setenv("ISSUE_MODE", "watchlist-stage")
+    data = {}
+    monkeypatch.setattr(issue, "latest", data.get)
+    monkeypatch.setattr(sender, "latest", data.get)
+    stage = datetime.fromisoformat("2026-12-15T10:45:24Z")
+    assert issue.plan(day, "watchlist-stage", now=stage) == "generate"
+    write_report(day, ["000001"], {}, {}, [], {}, [], [])
+    issue.HISTORY.parent.mkdir(parents=True)
+    issue.HISTORY.write_text(json.dumps({day: {"picks": []}}))
+    issue.archive(day, False)
+
+    def load_encrypted(kind):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.write(Path("private", kind + ".box"), kind + ".box")
+        data[kind] = issue.unpack(kind, buf.getvalue())
+
+    load_encrypted(issue.ARCHIVE)
+    sent = {}
+    monkeypatch.setattr(sender, "authenticate", lambda: ({}, "approved"))
+    monkeypatch.setattr(sender, "find_receipts", lambda *args: sent.copy())
+
+    def send(method, path, **kwargs):
+        assert method == "POST" and path == "/im/v1/messages"
+        assert kwargs["json"]["receive_id"] == "approved"
+        assert not sent
+        sent["om_receipt"] = kwargs["json"]["content"]
+        return {"data": {"message_id": "om_receipt"}}
+
+    monkeypatch.setattr(sender, "api", send)
+    monkeypatch.setattr(sys, "argv", ["publish_watchlist_cards", "--check-only"])
+    sender.main()
+    assert not sent and not Path("private", issue.RECEIPT + ".box").exists()
+    monkeypatch.setattr(sys, "argv", ["publish_watchlist_cards"])
+    with pytest.raises(ValueError, match="Publication not enabled"):
+        sender.main()
+    for file in issue.paths(day).values():
+        file.unlink()
+    publish = datetime.fromisoformat("2026-12-15T13:04Z")
+    assert issue.plan(day, "watchlist-auto", now=publish) == "restore"
+    monkeypatch.setenv("ISSUE_MODE", "watchlist-auto")
+    sender.main()
+    load_encrypted(issue.RECEIPT)
+    assert len(sent) == 1
+    assert issue.plan(day, "watchlist-auto", now=publish) == "skip"
+    monkeypatch.setenv("ISSUE_MODE", "watchlist-check")
+    monkeypatch.setattr(sys, "argv", ["publish_watchlist_cards", "--check-only"])
+    sender.main()
+    sent.clear()
+    with pytest.raises(RuntimeError, match="Cannot confirm"):
+        sender.main()
+    assert not sent
+
+
+def test_draft_success_needs_verification_and_storage(monkeypatch):
+    steps = [{"name": s, "conclusion": "success"}
+             for s in ("已验证待发稿", "验证飞书群并按运行模式投递", "执行股票分析")]
+    monkeypatch.setattr(clock, "api", lambda path: {"jobs": [{"steps": steps}]})
+    with pytest.raises(RuntimeError, match="not archived"):
+        clock.outcome("runs/42", False)
+    steps.append({"name": "留存密文", "conclusion": "success"})
+    assert clock.outcome("runs/42", False) == "draft-ready"
+
+
+def test_transient_clock_reads_do_not_dispatch_again(monkeypatch):
+    results = iter([subprocess.TimeoutExpired("gh", 45), subprocess.CompletedProcess("gh", 1),
+                    subprocess.CompletedProcess("gh", 0, stdout='{"ok": true}')])
+
+    def run(*args, **kwargs):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        assert kwargs["input"] is None
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(clock.time, "sleep", lambda _: None)
+    assert clock.api("read-only") == {"ok": True}

@@ -11,7 +11,7 @@ from datetime import datetime, date
 
 import requests
 
-from scripts.watchlist_issue import RECEIPT, TZ, box, paths, seal
+from scripts.watchlist_issue import RECEIPT, TZ, box, latest, paths, seal
 
 API = "https://open.feishu.cn/open-apis"
 GROUP_NAME_DIGEST = "1bf527aefcab6d461840a0f986ce808c4ca698df0361c04e7c737253b7042ad5"
@@ -111,13 +111,37 @@ def reviewed_cards(day, original, package):
     return review["cards"]
 
 
+def check_history():
+    """Cross-check the last encrypted receipt with the approved bot's actual group history."""
+    headers, chat = authenticate()
+    sent = latest(RECEIPT)
+    if not sent:
+        print("Group verified. No encrypted receipt available for comparison.")
+        return
+    day = sent["day"]
+    messages = find_receipts(headers, chat, day)
+    ids = sent["receipts"]
+    if (not ids or len(set(ids)) != len(ids) or len(ids) != len(sent.get("cards", ids))
+            or not all(f"收盘观察 · {day}" in messages.get(mid, "") for mid in ids)):
+        raise RuntimeError(f"Cannot confirm archived Feishu receipt(s) for {day}. No resend.")
+    print(f"Confirmed {len(ids)} archived Feishu receipt(s) in group history for {day}. No send.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
+    mode = os.getenv("ISSUE_MODE")
+    if mode == "watchlist-check":
+        if not args.check_only:
+            raise ValueError("A read-only check cannot publish")
+        check_history()
+        return
+    if not args.check_only and mode not in ("watchlist-auto", "watchlist-publish"):
+        raise ValueError("Publication not enabled for this mode")
     day = date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat()
     package = None
-    if os.getenv("ISSUE_MODE") == "watchlist-publish":
+    if mode == "watchlist-publish":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         package = event["inputs"].get("reviewed_cards")
     cards = reviewed_cards(day, paths(day)["cards.json"].read_bytes(), package)
