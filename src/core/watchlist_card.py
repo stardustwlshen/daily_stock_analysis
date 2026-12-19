@@ -60,28 +60,51 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
         elements = []
         if index == 0:
             focus = []
-            if edition.get("headline"):
-                focus.append(md("**" + literal(edition["headline"]) + "**", "heading-3"))
-            if edition.get("tape"):
-                focus.append(md(edition["tape"] + "\n" + edition["breadth"]))
+            featured = edition.get("featured") or []
             if edition.get("replay"):
-                focus.append(md("收盘回放 · 观点为本次复核，历史样本取自公开规则榜"))
+                focus.append(md("历史样报复盘 · 不计入群发成绩", "notation"))
+            if featured:
+                focus.append(md(f"**往期跟踪**　{edition['count_tracking']} 只 · 次日开盘起", "heading-3"))
+                for t in featured:
+                    label = t.get("level", "待核")
+                    if t.get("revised"):
+                        label = t["previous"] + "→" + label
+                    cur = t.get("current")
+                    gain = (f"{cur['return_pct']:+.2f}%　超额{cur['excess_return_pct']:+.2f}个百分点"
+                            if cur else "价格待核")
+                    focus.append(md(f"**{literal(t['name'])}**　{literal(label)}　{gain}"))
+                    text = f"{t['signal'][5:]}　{t['original']} · T+{t['age']}　{t.get('why', '')}"
+                    focus.append(md(literal(text), "notation"))
+                    if t.get("fresh"):
+                        a = t["headline"]
+                        focus.append(md(f"[{literal(a['title'][:58])}]({a['url']})"))
+                    detail = [t.get("nodes"), t.get("thesis"), t.get("watch")]
+                    if t.get("max_dd") is not None and t.get("close") is not None:
+                        detail.insert(0, f"开盘 {t['entry']:.2f} → 最新 {t['close']:.2f} 元 · 最大回撤 {t['max_dd']:.2f}%")
+                    if t.get("missing"):
+                        detail.append("待补 " + "、".join("T+" + str(h) for h in t["missing"]))
+                    if any(detail):
+                        focus.append(panel(f"{literal(t['name'])} · 历次表现",
+                                           [literal(v) for v in detail if v]))
+            elif edition.get("headline"):
+                focus.append(md("**" + literal(edition["headline"]) + "**", "heading-3"))
             focus.append(md(f"**今日发现**　{len(picks)} 只", "heading-3"))
-            if edition.get("radar"):
-                focus.append(md(literal(edition["coverage"] + " · " + edition["radar"]), "notation"))
             for pick in picks:
                 name = literal(pick["name"])
-                label = pick.get("reason") or labels[pick["strategy"]]
+                label = pick.get("advice") or labels[pick["strategy"]]
+                if pick.get("score") is not None:
+                    label += f" {pick['score']:.0f}分"
                 analysis = pick["analysis"]
                 focus.append(md(f"**{name}**　{price(pick.get('price'))}　"
-                                f"<text_tag color='indigo'>{label}</text_tag>"))
+                                f"<text_tag color='indigo'>{literal(label)}</text_tag>"))
                 focus.append(md(" · ".join(literal(t) for t in (
                     pick.get("industry") or "行业待核", pick.get("business") or "主营资料待核"))))
                 if analysis.get("thesis"):
                     focus.append(md(literal(analysis["thesis"][:90])))
-                if analysis.get("watch"):
-                    focus.append(md(literal(analysis["watch"])))
+
                 stats = [f"{labels[pick['strategy']]}第 {pick['rank']} 名"]
+                if pick.get("reason"):
+                    stats = [literal(pick["reason"])]
                 if pick.get("pool") is not None and pick.get("eligible") is not None:
                     stats.append(f"{pick['pool']:,} 只中有 {pick['eligible']:,} 只入围")
                 if pick.get("pe") is not None:
@@ -109,7 +132,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             if change is not None:
                 quote += f"　{change:+.2f}%"
             if stock.get("thesis"):
-                elements.append(md(literal(stock["thesis"][:95])))
+                info_summary = literal(stock["thesis"][:95])
+            else:
+                info_summary = ""
             info = [literal(stock["code"])]
             if stock.get("valid") and stock.get("advice"):
                 info.append(literal(stock["advice"]))
@@ -117,28 +142,26 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                 info.append("上期" + literal(stock["previous"]))
             if stock.get("hits"):
                 info.append("命中" + "、".join(literal(tag) for tag in stock["hits"]))
-            elements.append(panel(f"**{literal(stock['name'])}**　{quote}",
+            elements.append(md(f"**{literal(stock['name'])}**　{quote}\n" + info_summary))
+            elements.append(panel(f"查看{literal(stock['name'])}依据",
                                   [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 
         if index == len(chunks) - 1:
             events = edition.get("events", [])
-            active = edition.get("active", [])
+            active = edition.get("compact", edition.get("active", []))
             for offset in range(0, len(events), 12):
                 batch = events[offset:offset+12]
                 elements.append(panel(f"节点复盘与补录 · {len(batch)} 项",
                                       ["\n\n".join(literal(s) for s in batch)]))
-            for offset in range(0, len(active), 30):
-                batch = active[offset:offset+30]
+            for offset in range(0, len(active), 18):
+                batch = active[offset:offset+18]
                 elements.append(panel(f"往期跟踪 · {len(batch)} 条",
-                                      ["\n".join(literal(r["line"]) for r in batch)]))
-            if edition.get("friday"):
-                elements.append(panel("周五策略成绩单", ["\n".join(edition["weekly"])
-                                      or "确认投递且同批结算完整的样本尚不足。"]))
-            todo = [literal(s["name"] + " · " + s["watch"][:80]) for s in watch if s.get("watch")]
-            if todo:
-                elements.append(md("**下个交易日**\n" + "\n".join(todo[:3])))
-            elements.append(md(f"[当日规则榜]({source}) · 次日开盘起算，T+1/3/5/10/20，超额对比沪深300。"
-                               "纸面跟踪，不计费用。", "notation"))
+                                      ["\n".join(literal(r["line"] + (" · " + r["nodes"] if r.get("nodes") else ""))
+                                                 for r in batch)]))
+            if edition.get("weekly"):
+                elements.append(panel("周五策略成绩单", ["\n".join(edition["weekly"])]))
+            elements.append(md(f"[规则榜]({source}) · 超额对比沪深300 · 跟踪强度按行情与公开资料更新，"
+                               "原评为当期模型意见。纸面表现未扣费。", "notation"))
         weekday = "一二三四五六日"[trade_day.weekday()]
         cards.append({"schema": "2.0", "config": {"width_mode": "default"},
                       "header": {"template": "indigo", "title": {"tag": "plain_text", "content": "A 股收盘观察"},

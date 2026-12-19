@@ -8,13 +8,29 @@
 summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.price span{font-size:15px}.ticker{font-size:20px;font-weight:700}.code{margin-left:8px;font-weight:400}.tease{display:grid;grid-template-columns:1fr 130px;gap:20px;align-items:center;margin-top:8px}.tease p{font-size:15px}.badge{font-size:13px;color:var(--accent);font-weight:600;margin-top:6px}.chart{width:100%;height:40px}.chartbox{text-align:right;font-size:11px;color:var(--muted)}.handle{font-size:13px;color:var(--accent);margin-top:8px}.handle:after{content:'展开分析 ＋'}details[open] .handle:after{content:'收起分析 －'}.inside{border-top:1px solid var(--line);padding:12px 22px 18px}.reason{background:#e8f2ef;padding:8px 12px;border-radius:6px;margin:8px 0 12px;color:#15584e;font-size:14px}.pair{display:grid;grid-template-columns:100px 1fr;gap:9px;padding:6px 0;font-size:14px}.pair b{color:var(--muted);font-size:13px}.risk b{color:#945828}.links{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:8px}.sheet{background:white;border:1px solid var(--line);border-radius:12px}.line{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.line:last-child{border:none}.track{display:grid;grid-template-columns:1.15fr 1fr 1fr 1fr;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.track:last-child{border:none}.track b{display:block}.track small{display:block;font-size:12px}.sub{font-size:13px;color:var(--muted);margin:6px 0}.em{font-size:13px;color:var(--accent)}footer{border-top:1px solid #b7cbc4;margin-top:22px;padding:14px 0}.nxt{margin-top:18px;border-left:4px solid var(--accent);padding:10px 16px;background:#e5efe9}.nxt p{font-size:14px;margin:5px 0}summary:hover,nav a:hover{background:#f2faf6;border-radius:12px}summary:focus-visible{outline:2px solid var(--accent)}p,div,a{overflow-wrap:anywhere}
 @media(max-width:660px){main{padding:12px 12px 32px}header{padding:18px 16px}.meta{font-size:12px}.tape{grid-template-columns:repeat(2,1fr);gap:10px 16px;margin-top:14px;padding-top:10px}.index strong{font-size:18px;display:inline-block;margin-right:5px}.index span{display:block}.index b{font-size:12px}.breadth{font-size:13px}h2{font-size:18px}.section{flex-wrap:wrap;gap:2px}.tease{grid-template-columns:1fr;gap:4px}.chartbox{display:flex;align-items:center;gap:12px}.chart{width:110px}.ticker{font-size:18px}.price{font-size:17px}.price span{font-size:13px}.pair{grid-template-columns:1fr;gap:2px}.code{display:block;margin:0}.track{grid-template-columns:1.2fr 1fr 1fr;gap:5px;font-size:14px}.track div:last-child{grid-column:1/-1}.sheet,summary,.inside{padding:14px}nav{gap:6px}nav a{padding:4px 9px}.meta2{font-size:12px}}
 @media print{body{background:white}main{padding:0}nav,.handle{display:none}details,.track,.nxt{break-inside:avoid}header{print-color-adjust:exact}}
+.reviewcard .row{display:grid;grid-template-columns:1.3fr 1.15fr .85fr .9fr;gap:10px;align-items:center}
+.reviewcard .row small,.reviewcard .row b{display:block}.reviewcard .row b{font-size:18px}
+.reviewcard .row .tone{font-size:14px;color:#925325;background:#fbf1df;padding:2px 9px;width:max-content;border-radius:4px}
+.reviewcard .row .tone[data-kind="重点"]{color:#933d2e;background:#feede4}
+.reviewcard .row .tone[data-kind="观察"]{color:#146454;background:#e8f3ec}
+.reasoning{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:flex;gap:9px;justify-content:space-between;align-items:baseline}
+.reasoning small{white-space:nowrap}.plot{width:100%;height:54px;display:block}
+.checkpoints{font-size:14px;display:flex;gap:6px 16px;flex-wrap:wrap;margin-top:9px}
+.checkpoints span{white-space:nowrap}.checkpoints em{font-style:normal;color:var(--muted);margin-right:5px}
+.path{display:grid;grid-template-columns:1.25fr 1fr;gap:20px;align-items:center;padding:14px 0 8px}
+.path small{display:flex;justify-content:space-between}.guide{color:var(--muted);font-size:12px}
+.session{display:grid;grid-template-columns:repeat(4,1fr);padding:5px 0;font-size:13px;border-bottom:1px solid #e7edeb;text-align:right}
+.session span:first-child{text-align:left}.session:last-child{border-bottom:0}.history summary{padding:12px 18px}
+.history details{border-radius:0;border:none;border-top:1px solid var(--line);margin:0}.history details summary{padding:13px 0}
+.history .inside{padding-top:6px;padding-bottom:6px}.history .inside .inside{padding-left:0;padding-right:0}
+@media(max-width:660px){.reviewcard .row{grid-template-columns:1.1fr 1fr;gap:10px 6px}.reviewcard .row b{font-size:17px}.reviewcard .row small{font-size:12px}.reasoning{font-size:14px}.path{grid-template-columns:1fr;gap:10px}.checkpoints{font-size:13px;gap:6px 10px}.session{font-size:12px}}
 </style></head>
 <body><main>
 {% macro ret(v) %}{% if v is number %}<span class="{{ 'up' if v>0 else 'down' if v<0 }}">{{ '%+.2f%%'|format(v) }}</span>{% else %}待核{% endif %}{% endmacro %}
 {% macro stock(row,s,new=false) %}
 <details id="stock-{{ row.code }}"><summary>
 <div class="between"><span class="ticker">{{ row.name }}<span class="code">{{ row.code }} · {{ row.industry or s.industry or '行业待核' }}</span></span><span class="price">{{ '%.2f'|format(row.price) if row.price is number else '—' }} {{ ret(s.change) }}</span></div>
-{% if new %}<div class="badge">{{ row.reason or labels[row.strategy] }}{% if row.pe is number %}　PE {{ '%.1f'|format(row.pe) }} 倍{% endif %}{% if row.pb is number %}　PB {{ '%.2f'|format(row.pb) }} 倍{% endif %}</div>
+{% if new %}<div class="badge">{{ row.original }}　{{ row.reason or labels[row.strategy] }}{% if row.pe is number %}　PE {{ '%.1f'|format(row.pe) }} 倍{% endif %}{% if row.pb is number %}　PB {{ '%.2f'|format(row.pb) }} 倍{% endif %}</div>
 <p class="meta2">{{ row.business or '主营资料待核' }}</p>
 {% else %}<div class="badge">{{ s.advice or '' }}{% if s.changed %} · 上期{{ s.previous }}{% endif %}{% if s.hits %} · 命中{{ s.hits|join('、') }}{% endif %}</div>{% endif %}
 <div class="tease"><p>{{ s.thesis or '本期个股解读未完成' }}</p>{% if s.spark %}<div class="chartbox"><svg class="chart" viewBox="0 0 114 34" role="img" aria-label="近二十日收盘价走势"><polyline points="{{ s.spark }}" stroke="#287b6d" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>近 20 日收盘</div>{% endif %}</div>
@@ -27,28 +43,62 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if row.code|length==6 and row.code.isdigit() %}<div class="links"><a href="https://basic.10jqka.com.cn/{{ row.code }}/operate.html">主营业务</a><a href="https://data.eastmoney.com/notices/stock/{{ row.code }}.html">公司公告</a><a href="https://emweb.eastmoney.com/PC_HSF10/FinanceAnalysis/Index?type=web&amp;code={{ 'SH' if row.code.startswith('6') else 'BJ' if row.code[0] in '489' else 'SZ' }}{{ row.code }}">财务指标</a></div>{% endif %}
 </div></details>
 {% endmacro %}
-<header><div class="meta"><span>A 股收盘观察　/　研究日报</span><time>{{ day }}</time></div>
-<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth or '沪深涨跌家数与成交额待核' }}</div>
-{% if edition.market and edition.market.indices %}<div class="tape">{% for x in edition.market.indices %}<div class="index"><span>{{ x.name }}</span><strong>{{ '%.2f'|format(x.price) }}</strong><b class="{{ 'up' if x.change>0 else 'down' }}">{{ '%+.2f%%'|format(x.change) }}</b></div>{% endfor %}</div>{% endif %}</header>
-{% if edition.replay %}<div class="notice">收盘回放 · 行情、财报与规则榜采用当时数据，个股观点为本次研究复核。历史样本按公开榜单重建，不计入正式推荐成绩。</div>{% endif %}
+{% macro review(t,mini=false) %}
+<details class="reviewcard">
+<summary>
+<div class="row">
+<div><b>{{ t.name }}</b><small>{{ t.signal[5:] }} · {{ t.code }}{% if t.age %} · T+{{ t.age }}{% endif %}</small></div>
+<div><b class="tone" data-kind="{{ t.level }}">{{ (t.previous ~ ' → ') if t.revised else '' }}{{ t.level or ('已结算' if t.current else '待核') }}</b><small>{{ '原评 ' if t.advice else '' }}{{ t.original }}</small></div>
+<div><b>{{ ret(t.current.return_pct if t.current else none) }}</b><small>累计表现</small></div>
+<div><b>{{ '%+.2f'|format(t.current.excess_return_pct) if t.current else '—' }}</b><small>超额百分点</small></div>
+</div>
+{% if t.path and not mini %}<div class="path">
+<div><svg class="plot" viewBox="0 0 240 50" preserveAspectRatio="none" aria-label="个股与沪深300的累计表现">
+<polyline points="{{ t.benchmark_path }}" stroke="#98a7ab" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
+<polyline points="{{ t.path }}" stroke="#007568" stroke-width="2.2" stroke-linejoin="round" fill="none"/></svg>
+<small><span>{{ t.series[0].day[5:] }} 开盘</span><span>{{ t.series[-1].day[5:] }} 收盘</span></small></div>
+<div><b>{{ '%.2f'|format(t.entry) }} → {{ '%.2f'|format(t.close) }} 元</b><div class="sub">最高 {{ '%+.2f%%'|format(t.peak) }}　最大回撤 {{ '%.2f%%'|format(t.max_dd) }}</div>
+<div class="guide">实线为个股，虚线为沪深 300</div></div></div>{% endif %}
+{% if not mini %}<div class="checkpoints">{% for h in ['1','3','5','10','20'] %}{% if t.results and t.results.get(h) %}<span><em>T+{{ h }}</em>{{ ret(t.results[h].return_pct) }}</span>{% endif %}{% endfor %}</div>{% endif %}
+{% if t.missing %}<div class="sub">{% for h in t.missing %}T+{{ h }} {% endfor %}待补</div>{% endif %}
+{% if t.published is none and not edition.replay %}<div class="sub">旧档回执未关联</div>{% endif %}
+<div class="reasoning"><span>{{ t.why or t.check or ('跟踪中' if t.due else '待日历更新') }}</span><small>查看详情 ＋</small></div>
+</summary><div class="inside">
+{% if t.reason or t.strategy %}<div class="pair"><b>原入选依据</b><div>{{ t.reason or labels.get(t.strategy,'') }}</div></div>{% endif %}
+{% if t.thesis %}<div class="pair"><b>当时判断</b><div>{{ t.thesis }}</div></div>{% endif %}
+{% if t.watch %}<div class="pair"><b>当时观察条件</b><div>{{ t.watch }}</div></div>{% endif %}
+{% if t.risk %}<div class="pair risk"><b>风险</b><div>{{ t.risk }}</div></div>{% endif %}
+{% if t.check %}<div class="pair"><b>原区间</b><div>{{ '%.2f'|format(t.floor) }}–{{ '%.2f'|format(t.ceiling) }} 元，{{ t.check }}</div></div>{% endif %}
+{% if t.fact %}<div class="pair"><b>财报核对</b><div>{{ t.fact }}</div></div>{% endif %}
+{% if t.headline %}<div class="pair"><b>近期公告</b><div><a href="{{ t.headline.url }}">{{ t.headline.time }}　{{ t.headline.title }}</a></div></div>{% endif %}
+{% if t.nodes and mini %}<p class="sub">{{ t.nodes }}</p>{% endif %}
+{% if t.series %}<div class="session"><span>日期</span><span>收盘价</span><span>累计</span><span>超额百分点</span></div>
+{% for pt in t.series %}<div class="session"><span>{{ pt.day[5:] }}</span><span>{{ '%.2f'|format(pt.close) }}</span><span>{{ ret(pt.gain) }}</span><span>{{ '%+.2f'|format(pt.gain-pt.bench) }}</span></div>{% endfor %}{% endif %}
+{% if t.reviews %}<p class="sub">跟踪强度　{% for d,v in t.reviews|dictsort %}{% if loop.changed(v.level) %}{{ d[5:] }} {{ v.level }}　{% endif %}{% endfor %}</p>{% endif %}
+</div></details>
+{% endmacro %}
+<header><div class="meta"><span>A 股收盘观察{% if not has_prior and not tracking %} · 首份日报{% endif %}</span><time>{{ day }}</time></div>
+{% if edition.featured %}<h1>{{ '往期样报复盘' if edition.replay else '往期推荐跟踪' }}</h1>
+<div class="breadth">跟踪 {{ edition.count_tracking }} 只　·　次日开盘起算　·　超额对比沪深 300</div>
+{% else %}<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth }}</div>{% endif %}</header>
+{% if edition.replay %}<div class="notice">历史样报与公开榜单分列，均不计入正式群报业绩。持有、观望等是当时的意见，今日强度按收盘资料复核。</div>{% endif %}
+{% for t in edition.featured %}{{ review(t) }}{% endfor %}
+{% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
+{% if edition.events %}<details class="history"><summary><b>节点结算与补录 · {{ edition.events|length }} 项 ＋</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
+{% if edition.weekly %}<details class="history"><summary><b>周五策略成绩单 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
+{% if edition.featured %}<p class="guide">原评保留当期模型意见，分数为情绪评分。今日强度按相对表现、盈利、现金流及风险公告更新。</p>{% endif %}
 <nav aria-label="查看个股分析">{% for s in watch+picks %}<a href="#stock-{{ s.code }}">{{ s.name }}</a>{% endfor %}</nav>
 <div class="section"><h2><i>01</i>我的自选</h2><small>{{ watch|length }} 只 · 点开查看依据与反证</small></div>
 {% for s in watch %}{{ stock(s,s) }}{% else %}<p>当前自选名单为空。</p>{% endfor %}
 <div class="section"><h2><i>02</i>今日发现</h2><small>初筛 {{ edition.count or picks|length }} 只 · 复核保留 {{ picks|length }} 只</small></div>
-{% if edition.radar %}<p class="sub">{{ edition.coverage }}<br>{{ edition.radar }}</p>{% endif %}
+
 {% for note in notes %}<p class="notice">{{ note }}</p>{% endfor %}
 {% for p in picks %}{{ stock(p,p.analysis,true) }}{% else %}<p>本期没有新增候选。</p>{% endfor %}
 {% if edition.excluded %}<div class="reject"><b>未入选的原因</b>{% for e in edition.excluded %}<p>{{ e }}</p>{% endfor %}</div>{% endif %}
-<div class="section"><h2><i>03</i>{{ '公开榜单回放' if edition.replay else '往期跟踪' }}</h2><small>次日开盘起算 · 相对沪深 300</small></div>
-<div class="sheet">
-{% for t in edition.active %}
-<div class="track"><div><b>{{ t.name }}</b><small>{{ t.signal[5:] }} · {{ 'T+' ~ t.age if t.age else '待日历更新' }}</small></div><div><b>{{ ret(t.current.return_pct if t.current else none) }}</b><small>区间表现</small></div><div><b>{{ '%+.2f'|format(t.current.excess_return_pct) if t.current else '—' }}</b><small>超额百分点</small></div><div class="em">{{ t.check or ('跟踪中' if t.due else '待日历更新') }}{% if t.published is none and not edition.replay %} · 旧档回执未关联{% endif %}{% if t.missing %} · {% for h in t.missing %}T+{{ h }} {% endfor %}待补{% endif %}</div></div>
-{% else %}<p>{{ '首份日报，尚无往期推荐。' if not has_prior else '没有在跟踪的标的。' }}</p>{% endfor %}</div>
-{% if edition.events %}<details open><summary><b>今天到期与补录 · {{ edition.events|length }} 项</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
-{% if tracking %}<details><summary><b>历次结果与入选依据 ＋</b></summary><div class="inside">{% for t in tracking %}<div class="line"><b>{{ t.signal }}　{{ t.name }}</b>　{{ t.reason or labels.get(t.strategy,'') }}<p>{{ t.thesis or '旧档未保存原判断。' }}</p>{% if t.risk %}<div class="sub">反证 · {{ t.risk }}</div>{% endif %}{% if t.watch %}<div class="sub">原观察条件 · {{ t.watch }}</div>{% endif %}{% for h in ['1','3','5','10','20'] %}{% if t.results and t.results.get(h) %}{% set z=t.results[h] %}<p>T+{{ h }}　{{ z.entry_date[5:] }} 至 {{ z.exit_date[5:] }}　{{ ret(z.return_pct) }} · 超额 {{ '%+.2f'|format(z.excess_return_pct) }} 个百分点</p>{% endif %}{% endfor %}</div>{% endfor %}</div></details>{% endif %}
-{% if edition.friday %}<div class="section"><h2><i>04</i>周五策略成绩单</h2><small>同批可比样本</small></div><div class="sheet">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% else %}<p>暂无已核实投递且同批结算完整的样本，暂不计算胜率。</p>{% endfor %}</div>{% endif %}
-<div class="nxt"><b>下个交易日关注</b>{% for s in watch if s.watch %}<p>{{ s.name }}　{{ s.watch }}</p>{% endfor %}</div>
-<footer>资料截点 {{ edition.asof }}（北京时间） · <a href="{{ source }}">AlphaSift 规则榜</a> · 腾讯证券日线 · 东方财富财报及公告{% if models %} · {{ models|join('、') }}{% endif %}<br>日线按不复权价格计算，T+5、10、20 采用原榜结算。盘后观察不计费用，除权除息可能影响结果。候选仅供研究。</footer>
+{% if edition.radar or edition.tape %}<details class="history"><summary>市场与筛选范围 ＋</summary><div class="inside"><p class="sub">{{ edition.tape }}　{{ edition.breadth }}</p><p class="sub">{{ edition.coverage }}　{{ edition.radar }}</p></div></details>{% endif %}
+{% set settled = tracking|reject('in',edition.active)|list %}
+{% if settled %}<details class="history"><summary>已结算 · {{ settled|length }} 笔 ＋</summary><div class="inside">{% for t in settled %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
+<footer>资料截点 {{ edition.asof }}（北京时间） · <a href="{{ source }}">AlphaSift 规则榜</a> · 腾讯证券日线 · 东方财富财报及公告{% if models %} · {{ models|join('、') }}{% endif %}<br>逐日按不复权收盘价计算，回撤按起始开盘价与历次收盘高点计算。T+5、10、20 采用原榜结算。盘后观察不计费用，除权除息可能影响结果。候选仅供研究。</footer>
 </main><script>
 function openStock(){const d=document.getElementById(location.hash.slice(1));if(d&&d.matches('details'))d.open=true}
 window.addEventListener('hashchange',openStock);openStock();

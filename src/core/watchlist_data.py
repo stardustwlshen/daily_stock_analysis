@@ -65,6 +65,10 @@ def financial(code, day):
     symbol(code)
     data = get(FINANCE, reportName="RPT_LICO_FN_CPD", columns="ALL", filter=f'(SECURITY_CODE="{code}")',
                sortColumns="REPORTDATE", sortTypes="-1", pageSize=5)["result"]["data"]
+    return dated_fact(code, data, day)
+
+
+def dated_fact(code, data, day):
     for r in data:
         if r["SECURITY_CODE"] != code or not r.get("NOTICE_DATE"):
             continue
@@ -99,6 +103,8 @@ def announcements(codes, since, until):
     if data["success"] != 1:
         raise ValueError("Notice query failed")
     by_code = {}
+    if int(data["data"].get("total_hits") or 0) > len(data["data"]["list"]):
+        raise ValueError("Incomplete notice results")
     for item in data["data"]["list"]:
         art = item["art_code"]
         if not re.fullmatch(r"AN\d+", art) or not item.get("display_time"):
@@ -110,7 +116,7 @@ def announcements(codes, since, until):
             code = sec["stock_code"]
             if code in wanted and item.get("title"):
                 by_code.setdefault(code, []).append({
-                    "time": ts.strftime("%m-%d %H:%M"), "id": art, "title": item["title"][:90],
+                    "time": ts.strftime("%m-%d %H:%M"), "date": ts.date().isoformat(), "id": art, "title": item["title"][:90],
                     "url": f"https://data.eastmoney.com/notices/detail/{code}/{art}.html"})
     return by_code
 
@@ -152,15 +158,42 @@ def market(bars, day):
     return overview
 
 
+def tracked_facts(codes, day):
+    """Fetch old candidates in small batches, independently of the live shortlist."""
+    symbols = [c for c in codes if re.fullmatch(r"[036489]\d{5}", c)]
+    if not symbols:
+        return {}
+    names = ",".join(f'"{c}"' for c in symbols)
+    data = get(FINANCE, reportName="RPT_LICO_FN_CPD", columns="ALL",
+               filter=f'(SECURITY_CODE in ({names}))', sortColumns="REPORTDATE",
+               sortTypes="-1", pageSize=80)["result"]["data"]
+    return {c: dated_fact(c, data, day) for c in symbols}
+
+
 def collect(codes, tracked, day, asof):
     keys = sorted(set(codes) | set(tracked) | set(INDICES))
     with ThreadPoolExecutor(max_workers=6) as pool:
         quotes = {c: pool.submit(optional, daily, c, day, default={}) for c in keys}
         facts = {c: pool.submit(optional, financial, c, day, default={}) for c in codes}
         notices = pool.submit(optional, announcements, codes, asof - timedelta(days=7), asof)
+        old = sorted(set(tracked) - set(codes))
+        batches = [old[i:i+6] for i in range(0, len(old), 6)]
+        reports = [pool.submit(optional, tracked_facts, group, day, default={}) for group in batches]
+        updates = [pool.submit(optional, announcements, group, asof - timedelta(days=7), asof)
+                   for group in batches]
         bars = {c: job.result() for c, job in quotes.items()}
         overview = optional(market, bars, day)
         if not overview:
             overview = {"indices": [dict(name=name, **metrics(bars[k], day)) for k, name in INDICES.items()
                                     if "change" in metrics(bars[k], day)]}
-        return bars, {c: j.result() for c, j in facts.items()}, notices.result(), overview
+        all_facts = {c: job.result() for c, job in facts.items()}
+        for job in reports:
+            all_facts.update(job.result())
+        # A historical query failure must not block new selections, or imply a clean check.
+        releases = notices.result()
+        if releases is not None:
+            for group, job in zip(batches, updates):
+                group_news = job.result()
+                for code in group:
+                    releases[code] = group_news.get(code, []) if group_news is not None else None
+        return bars, all_facts, releases, overview

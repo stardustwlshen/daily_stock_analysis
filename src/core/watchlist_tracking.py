@@ -1,8 +1,9 @@
 """Freeze paper observations by trading session and surface delayed results on arrival."""
+import re
 from concurrent.futures import ThreadPoolExecutor
 from statistics import mean, median
 
-from src.core.watchlist_data import INDEX, number, optional
+from src.core.watchlist_data import INDEX, metrics, number, optional
 
 HORIZONS = (1, 3, 5, 10, 20)
 
@@ -52,7 +53,7 @@ def upstream(ev, signal, due, day, entry=None):
                 benchmark=ev["return_pct"] - ev["excess_return_pct"])
 
 
-def audit_history(history, day, fetch, calendar=None, bars=None):
+def audit_history(history, day, fetch, calendar=None, bars=None, facts=None, notices=None):
     """Migrate the original five-day ledger in place. Only dated outcomes enter scorecards."""
     bars = bars or {}
     index = bars.get(INDEX, {})
@@ -135,9 +136,97 @@ def audit_history(history, day, fetch, calendar=None, bars=None):
         output.append(dict(p, signal=signal, due=due.get(5), dates=due, age=len(dates), results=visible,
                            outcome=visible.get("5"), new=new, missing=missing, current=current,
                            baseline=base, published=published, check=check))
+        if not base and dates and dates[-1] == day:
+            update_view(output[-1], p, prices, index, dates, (facts or {}).get(p["code"], {}),
+                        notices.get(p["code"], []) if notices is not None else None)
+        elif not base and p.get("reviews"):
+            logged = {d: v for d, v in p["reviews"].items() if d <= day}
+            if logged:
+                output[-1].update(reviews=logged, why=logged[max(logged)]["reason"])
         if "5" not in visible:
             output[-1].pop("outcome", None)
     return output
+
+
+RISK = re.compile(r"立案调查|终止上市|退市风险|重大违法|无法表示意见|业绩预亏|业绩预减")
+MATERIAL = re.compile(r"业绩|季[度报]|报告全文|年度报告|权益变动|股权激励|股东减持|重大合同|中标|"
+                      r"重大资产|分派实施|收购|问询|停牌|复牌|回购进展|警示|可续期公司债券|违约|诉讼")
+
+
+def original_view(pick):
+    advice = pick.get("advice") or ""
+    score = number(pick.get("score"))
+    if score is not None and 0 <= score <= 100:
+        advice = f"{advice} {score:.0f}分".strip()
+    if pick.get("followup"):
+        advice += " → " + pick["followup"]
+    return advice or "原评未记录"
+
+
+def priority(row, quote, fact, news):
+    """Relative performance is a tracking indicator, never a retroactive model recommendation."""
+    if any(RISK.search(a["title"]) for a in news or []):
+        return "风险待核", "有重要风险公告，先核对原文"
+    growth = number(fact.get("profit_growth"))
+    cash = number(fact.get("cash"))
+    if growth is not None and growth <= -50:
+        return "谨慎", f"归母净利同比{growth:+.1f}%"
+    cur = row.get("current")
+    if not cur or not quote.get("ma5"):
+        return "待核", "尚缺完整行情或基准"
+    if row.get("floor") and quote["price"] < row["floor"]:
+        return "谨慎", f"跌破入选时五日低点 {row['floor']:.2f} 元"
+    below = quote["price"] < quote["ma5"]
+    if below and cur["excess_return_pct"] <= -3:
+        return "谨慎", f"跑输指数，低于五日均价 {quote['ma5']:.2f} 元"
+    if news is None or growth is None or cash is None:
+        return "待核", "公告核对未完成" if news is None else "财报关键数据未齐"
+    if growth < 0:
+        period = fact.get("period") or ""
+        prefix = f"{period[:4]}年1–{int(period[5:7])}月" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", period) else ""
+        return "观察", f"{prefix}归母净利同比{growth:+.1f}%"
+    if cash <= 0:
+        return "观察", "经营现金流未转正，关注回款"
+    if below:
+        return "观察", f"尚未收复五日均价 {quote['ma5']:.2f} 元"
+    if row["age"] >= 3 and cur["return_pct"] > 0 and cur["excess_return_pct"] > 0 and growth > 0:
+        return "重点", "盈利增长、经营现金流为正，股价上涨且跑赢指数"
+    return "观察", "跟踪不足三个交易日" if row["age"] < 3 else "盈利或相对走势尚未同时确认"
+
+
+def update_view(row, pick, bars, index, dates, fact, news):
+    """Keep one dated assessment per session and a paired price/benchmark series."""
+    day = dates[-1]
+    quote = metrics(bars, day)
+    relevant = [a for a in news or [] if row["signal"] <= a.get("date", day) <= day]
+    headline = next((a for a in relevant if RISK.search(a["title"])), None)
+    headline = headline or next((a for a in relevant if MATERIAL.search(a["title"])), None)
+    level, why = priority(row, quote, fact, relevant if news is not None else None)
+    log = pick.setdefault("reviews", {})
+    before = next((log[d] for d in sorted(log, reverse=True)
+                   if d < day and log[d]["level"] != "待核"), None)
+    changed = bool(before and before["level"] != level and level != "待核")
+    log[day] = dict(level=level, reason=why)
+    if headline:
+        log[day]["article"] = headline["id"]
+    fresh = bool(headline and not any(v.get("article") == headline["id"] for d, v in log.items() if d < day))
+    series = []
+    if all(d in bars and d in index for d in dates) and bars[dates[0]][2] != bars[dates[0]][3]:
+        entry, base = bars[dates[0]][0], index[dates[0]][0]
+        for d in dates:
+            series.append(dict(day=d, close=bars[d][1], gain=100*(bars[d][1]/entry-1),
+                               bench=100*(index[d][1]/base-1)))
+        row["entry"] = entry
+    row.update(level=level, why=why, previous=before["level"] if before else None, revised=changed,
+               headline=headline, fresh=fresh, series=series, close=quote.get("price"),
+               fact=fact.get("text"), ma5=quote.get("ma5"), reviews=log)
+    if series:
+        peak, worst = 0, 0
+        for v in series:
+            peak = max(peak, v["gain"])
+            worst = min(worst, 100 * ((100+v["gain"])/(100+peak)-1))
+        row["max_dd"] = worst
+        row["peak"] = peak
 
 
 def range_check(close, pick):
@@ -187,9 +276,12 @@ def track_line(r, replay=False):
     value = (f"{result['return_pct']:+.2f}% · 超额{result['excess_return_pct']:+.2f}个百分点"
              if result else "待核价")
     waiting = "、".join(f"T+{h}" for h in r.get("missing", []))
-    flags = [r.get("check"), f"{waiting}待补" if waiting else "", "待日历更新" if not r.get("due") else "",
+    strength = r.get("level", "")
+    if r.get("revised"):
+        strength = f"{r['previous']}→{strength}"
+    flags = [strength, r.get("why") or r.get("check"), f"{waiting}待补" if waiting else "", "待日历更新" if not r.get("due") else "",
              "旧档回执未关联" if r.get("published") is None and not replay else ""]
-    return " · ".join(filter(None, [f"{r['signal'][5:]} {r['name']} T+{r.get('age', 0)}", value, *flags]))
+    return " · ".join(filter(None, [f"{r['signal'][5:]} {r['name']} T+{r.get('age', 0)}", original_view(r), value, *flags]))
 
 
 def event_lines(r):

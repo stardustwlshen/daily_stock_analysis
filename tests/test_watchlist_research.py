@@ -205,3 +205,90 @@ def test_entrypoint_stages_an_issue_without_sending(tmp_path, monkeypatch):
     assert record["baseline"][0]["code"] == other
     for path in issue.paths(DAY).values():
         assert "谨慎跟踪" in path.read_text() and "报告期已核对" in path.read_text()
+
+
+def test_daily_grade_tracks_changes_without_rewriting_initial_opinion(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    stock = {d: (10, 10.5, 11, 9, 10) for d in [DAY, *DATES]}
+    stock[DATES[6]] = (10, 9.2, 11, 9, 10)
+    bench = {d: (100, 101, 102, 99, 10) for d in DATES}
+    pick = dict(code=CODE, name="样本", advice="观察", score=64, floor=9.5, ceiling=11)
+    history = {DAY: dict(published=True, picks=[pick])}
+    facts = {CODE: dict(profit_growth=9, cash=1)}
+    bars = {CODE: stock, data.INDEX: bench}
+    first, = audit_history(history, DATES[5], lambda _: [], CAL, bars, facts, {})
+    assert first["level"] == "重点" and not first["revised"]
+    second, = audit_history(history, DATES[6], lambda _: [], CAL, bars, facts, {})
+    assert second["revised"] and second["previous"] == "重点" and second["level"] == "谨慎"
+    assert len(second["series"]) == 7
+    assert second["max_dd"] == pytest.approx(100*(9.2/10.5-1))
+    assert pick["score"] == 64 and pick["advice"] == "观察" and len(pick["reviews"]) == 2
+    path = daily.write_report(DATES[6], [], {}, history, [], {}, [], [second])
+    card = path.with_suffix(".cards.json").read_text()
+    assert "重点→谨慎" in card and "观察 64分" in card
+    assert card.index("往期跟踪") < card.index("今日发现")
+    assert "最大回撤" in path.read_text() and "观察 64分" in path.with_suffix(".txt").read_text()
+
+
+def test_historical_notice_has_cutoff_and_no_automatic_upgrade_when_missing():
+    stock = {d: (10, 10.5, 11, 9, 10) for d in DATES}
+    index = {d: (100, 101, 102, 99, 10) for d in DATES}
+    hist = {DAY: dict(published=True, picks=[dict(code=CODE, name="样本")])}
+    def review(news):
+        return audit_history(hist, DATES[5], lambda _: [], CAL, {CODE: stock, data.INDEX: index},
+                             {CODE: dict(profit_growth=8, cash=1)}, news)[0]
+    news = dict(id="x", date=DATES[6], title="立案调查")
+    assert review({CODE: None})["level"] == "待核"
+    assert review({CODE: [news]})["level"] == "重点"
+    assert review({CODE: [dict(news, date=DATES[4])]})["level"] == "风险待核"
+    assert len(hist[DAY]["picks"][0]["reviews"]) == 1
+
+
+def test_old_advice_requires_archived_stock_and_valid_receipt(monkeypatch):
+    old = dict(code=CODE, name="样本", run_id="s")
+    history = {DAY: dict(picks=[old])}
+    doc = ('<article id="stock-000002"><dl><dt>模型复核 · 错股</dt><dd>错误</dd></dl></article>'
+           '<article id="stock-000001"><dl><dt>模型复核 · 观望</dt><dd>初稿内容</dd>'
+           '<dt>主要风险</dt><dd>库存</dd></dl></article>')
+    archive = { "day": DAY, "reports": {"html": doc}, "history": {DAY: {"picks": [dict(old)]}} }
+    current = dict(day=DATES[0])
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "1")
+    receipt = dict(day=DAY, receipts=["one"], cards=[dict(content="000002 样本")])
+    monkeypatch.setattr(issue, "saved_issues",
+                        lambda kind, limit: [archive if kind == issue.ARCHIVE else receipt])
+    issue.recover_old_views(history, current, None)
+    assert "advice" not in old and "published" not in history[DAY]
+    receipt["cards"][0]["content"] = CODE + " 样本"
+    issue.recover_old_views(history, current, None)
+    assert history[DAY]["published"] is True and old["advice"] == "观望"
+    assert old["risk"] == "库存" and old["thesis"] == "初稿内容" and "score" not in old
+
+
+def test_unconfirmed_picks_never_take_the_top_spot(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    h = {DAY: dict(picks=[dict(code=CODE, name="未核对", run_id="id")])}
+    row, = audit_history(h, DATES[0], lambda _: [], CAL)
+    report = daily.write_report(DATES[0], [], {}, h, [], {}, [], [row])
+    assert "旧档回执未关联" in report.read_text()
+    assert "往期推荐跟踪" not in report.read_text()
+
+
+def test_batch_reports_keep_companies_separate(monkeypatch):
+    reports = [dict(SECURITY_CODE=c, NOTICE_DATE=DAY, REPORTDATE="2026-09-30", SJLTZ=x)
+               for c, x in [(CODE, 18), ("000002", -55)]]
+    monkeypatch.setattr(data, "get", lambda *a, **kw: {"result": {"data": reports}})
+    facts = data.tracked_facts([CODE, "000002", "000003"], DAY)
+    assert facts[CODE]["profit_growth"] == 18
+    assert facts["000002"]["profit_growth"] == -55 and not facts["000003"]
+
+
+def test_no_empty_notice_in_live_card(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(data, "announcements", lambda *args: {})
+    issue.HISTORY.parent.mkdir(parents=True)
+    issue.HISTORY.write_text(json.dumps({DAY: {"refresh": {"codes": [CODE], "seen": [],
+                                                           "asof": ASOF.isoformat()}}}))
+    cards = build_cards(DAY, [], [], [], [], {}, "https://example.org")
+    before = json.dumps(cards)
+    sender.refresh_notices(cards, DAY, ASOF.replace(hour=21))
+    assert before == json.dumps(cards)

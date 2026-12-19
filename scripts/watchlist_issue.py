@@ -77,7 +77,7 @@ def unpack(kind, content):
     return data
 
 
-def latest(kind):
+def saved_issues(kind, *, limit=1):
     # Don't restore files from a fork or a different branch. Never extract arbitrary ZIP paths.
     base = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/actions/artifacts"
 
@@ -89,8 +89,108 @@ def latest(kind):
         run = item.get("workflow_run") or {}
         if (item["name"] == kind and not item["expired"] and run.get("head_branch") == "main"
                 and str(run.get("head_repository_id")) == os.environ["GITHUB_REPOSITORY_ID"]):
-            return unpack(kind, fetch(f"/{int(item['id'])}/zip"))
-    return None
+            yield unpack(kind, fetch(f"/{int(item['id'])}/zip"))
+            limit -= 1
+            if not limit:
+                break
+
+
+def latest(kind):
+    return next(saved_issues(kind), None)
+
+
+def complete_receipt(receipt, day):
+    ids = (receipt or {}).get("receipts") or []
+    return bool(ids and all(ids) and len(ids) == len(set(ids)) and receipt.get("day") == day
+                and len(receipt.get("cards", ids)) == len(ids))
+
+
+def enrich_old_picks(record, draft):
+    """Only recover the original view from the matching stock section of this draft."""
+    from lxml import html
+    body = draft.get("reports", {}).get("html")
+    if not body:
+        return
+    doc = html.fromstring(body)
+    for pick in record["picks"]:
+        code = pick.get("code")
+        sections = doc.xpath("//article[@id=$identity]", identity=f"stock-{code}")
+        if len(sections) != 1:
+            continue
+        for label in sections[0].xpath("./dl/dt"):
+            key = label.text_content().strip()
+            value = label.getnext()
+            if value is None or value.tag != "dd":
+                continue
+            if key.startswith("模型复核 · "):
+                pick.setdefault("advice", key.split("·", 1)[1].strip()[:40])
+                field = "thesis"
+            else:
+                field = {"主要风险": "risk", "下个交易日观察": "watch"}.get(key)
+            if field:
+                pick.setdefault(field, value.text_content().strip()[:160])
+
+
+def recover_old_views(history, current, sent):
+    """Read a bounded number of authenticated archives only during a new issue."""
+    from nacl.exceptions import CryptoError
+    from lxml.etree import ParserError
+    cutoff = date.fromisoformat(current["day"]).toordinal() - 30
+    wanted = {day for day, rec in history.items() if day <= current["day"] and rec.get("picks")
+              and date.fromisoformat(day).toordinal() >= cutoff
+              and rec.get("published") is not False and "baseline" not in rec and not rec.get("restored")}
+    if not wanted:
+        return
+
+    checked = set()
+
+    def confirm(receipt):
+        stamp = (receipt or {}).get("day")
+        if stamp not in wanted or not complete_receipt(receipt, stamp) or not receipt.get("cards"):
+            return
+        # Verify the code and name are both present on the original sent card.
+        content = json.dumps(receipt["cards"], ensure_ascii=False)
+        if all(p.get("code") and p["code"] in content and p.get("name") and p["name"] in content
+               for p in history[stamp]["picks"]):
+            history[stamp]["published"] = True
+            checked.add(stamp)
+
+    def recover(draft):
+        stamp = draft["day"]
+        if stamp not in wanted or stamp not in checked:
+            return
+        rec = history[stamp]
+        original = draft.get("history", {}).get(stamp, {}).get("picks", [])
+
+        def identities(rows):
+            return [(p.get("code"), p.get("run_id")) for p in rows]
+
+        if identities(original) != identities(rec["picks"]):
+            return
+        if not draft.get("reports", {}).get("html"):
+            return
+        enrich_old_picks(rec, draft)
+        rec["restored"] = True
+        wanted.remove(stamp)
+
+    try:
+        confirm(sent)
+        recover(current)
+        if not wanted or not os.getenv("GITHUB_REPOSITORY_ID"):
+            return
+        for receipt in saved_issues(RECEIPT, limit=10):
+            confirm(receipt)
+            if wanted.issubset(checked):
+                break
+        if checked & wanted:
+            for draft in saved_issues(ARCHIVE, limit=12):
+                recover(draft)
+                if not wanted:
+                    break
+    except (OSError, subprocess.SubprocessError, zipfile.BadZipFile, CryptoError, ParserError,
+            ValueError, TypeError, KeyError, AttributeError):
+        # Never fall back to another issue for generation or to make a delivery decision.
+        print("Historical view recovery deferred. Existing delivery checks unchanged.")
 
 
 def paths(day):
@@ -128,10 +228,12 @@ def plan(day, mode, *, now=None):
         # a matching receipt are still visible but excluded from performance.
         previous = issue["history"].get(issue["day"])
         if previous is not None and issue["day"] < day and not preview:
-            ids = (sent or {}).get("receipts") or []
-            verified = bool(ids and all(ids) and len(ids) == len(set(ids))
-                            and sent["day"] == issue["day"] and len(sent.get("cards", ids)) == len(ids))
-            previous["published"] = verified
+            previous["published"] = complete_receipt(sent, issue["day"])
+            if previous["published"] and sent.get("cards") and previous.get("picks"):
+                body = json.dumps(sent["cards"], ensure_ascii=False)
+                if not all(p["code"] in body and p["name"] in body for p in previous["picks"]):
+                    previous["published"] = None
+            recover_old_views(issue["history"], issue, sent)
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(issue["history"]), encoding="utf-8")
         if issue["day"] == day and not preview:

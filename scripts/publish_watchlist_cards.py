@@ -143,7 +143,7 @@ def refresh_notices(cards, day, now):
     else:
         news = [a for values in releases.values() for a in values if a["id"] not in record["seen"]]
         if not news:
-            summary = f"公告复核至 {now:%m-%d %H:%M} · 本次检索未发现新增披露。"
+            return
         else:
             titles = [f"[{literal(a['title'][:60])}]({a['url']})" for a in news[:3]]
             summary = f"**晚间新增披露 {len(news)} 条 · 以下未纳入原判断**\n" + "\n".join(titles)
