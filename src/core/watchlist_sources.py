@@ -354,7 +354,7 @@ def report_sample(code, item):
     """The vendor's floating year columns cannot identify the historical forecast year."""
     year = item["period"][:4]
     start, end = year + "-09-01", year + "-12-31"
-    cutoff = min(item.get(key) or item["notice"] for key in ("forecast", "flash", "notice"))
+    cutoff = min(item.get(key) or item["notice"] for key in ("first_guidance", "forecast", "flash", "notice"))
     rows = json.loads(document("https://reportapi.eastmoney.com/report/list", 1_000_000,
                                pageSize=100, pageNo=1, code=code, industryCode="*", industry="*",
                                rating="*", ratingChange="*", beginTime=start, endTime=end, qType=0, p=1))["data"]
@@ -374,7 +374,8 @@ def read_estimate(report, year):
     ident = report["id"]
     if not re.fullmatch(r"AP\d{12,24}", ident):
         return None
-    value = forecast_value(extract_record(document(f"https://pdf.dfcfw.com/pdf/H3_{ident}_1.pdf", LIMIT)), year)
+    content = extract_record(document(f"https://pdf.dfcfw.com/pdf/H3_{ident}_1.pdf", LIMIT))
+    value = forecast_value(content, year, report.get("prior_profit"))
     if value is not None:
         return dict(report, value=value)
 
@@ -391,7 +392,7 @@ def estimate_candidates(codes, names, history, day):
                 continue
             old = record.get("financials", {}).get(c, {}).get("earnings") or {}
             if (old.get("estimates") and all(old.get(k) == item.get(k)
-                    for k in ("period", "notice", "forecast", "flash"))):
+                    for k in ("period", "notice", "first_guidance", "forecast", "flash"))):
                 item["estimates"] = old["estimates"]
                 break
         else:
@@ -399,7 +400,10 @@ def estimate_candidates(codes, names, history, day):
     if not pending:
         return []
     i = date.fromisoformat(day).toordinal() % len(pending)
-    return (pending[i:] + pending[:i])[:2]
+    rotated = pending[i:] + pending[:i]
+    # Prioritize just-released annuals, subject to the same two-issuer limit.
+    recent = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
+    return sorted(rotated, key=lambda c: names[c]["earnings"]["notice"] < recent)[:2]
 
 
 BUSINESS = re.compile("发电量|上网电量|部分经营数据|主要经营数据|主要运营数据|产销快报")
@@ -593,7 +597,8 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
         for i, job in enumerate(figures):
             if job.done() and answer(job) is None and monotonic() + 5 < end:
                 figures[i] = ask(tracked_facts, batches[i], day)
-        estimates = {c: [ask(read_estimate, r, names[c]["earnings"]["period"][:4])
+        estimates = {c: [ask(read_estimate, dict(r, prior_profit=names[c]["earnings"].get("prior_profit")),
+                             names[c]["earnings"]["period"][:4])
                          for r in (answer(job) or [])] for c, job in sample.items()}
         wait([j for j in [ndrc, *figures, *feeds.values(), *pending.values()] if j],
              timeout=max(0, end - monotonic()))

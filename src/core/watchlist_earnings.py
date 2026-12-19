@@ -1,7 +1,8 @@
 """Compare dated annual results with issuer guidance. Keep this experiment separate from live advice."""
 import math
+import re
 from datetime import date, timedelta
-from statistics import mean
+from statistics import mean, median
 
 
 def _number(x):
@@ -38,8 +39,15 @@ def annual(code, rows, day):
     if None in fields:
         return {}
     sales, growth, profit, cash = fields
+    # Historical rows can be restated. Use the prior figure only to validate the table unit.
+    prior = str(int(period[:4])-1) + "-12-31"
+    checks = [_number(r.get("PARENT_NETPROFIT")) for r in rows
+              if isinstance(r, dict) and r.get("SECURITY_CODE") == code and _date(r.get("REPORTDATE")) == prior
+              and prior < _date(r.get("NOTICE_DATE")) < day
+              and all(not r.get(k) or prior <= _date(r[k]) < day for k in ("UPDATE_DATE", "EITIME"))]
     return dict(period=period, notice=notice, profit=profit, sales=sales, growth=growth, cash=cash,
-                quality=min(fields) > 0)
+                prior_profit=checks[0] if len(checks) == 1 else None,
+                quality=min(fields) > 0, eps=_number(row.get("BASIC_EPS")))
 
 
 def _before(row, code, year, limit):
@@ -69,6 +77,7 @@ def comparison(code, fy, guidance, flashes):
              and row.get("PREDICT_FINANCE_CODE") == "004"]
     if not dated:
         return dict(result, status="无可比预告", keep=fy["quality"])
+    result["first_guidance"] = min(d for d, _ in dated)
     stamp = max(d for d, _ in dated)
     bands = {(_number(r.get("PREDICT_AMT_LOWER")), _number(r.get("PREDICT_AMT_UPPER")))
              for d, r in dated if d == stamp}
@@ -125,10 +134,30 @@ def summary(trials, pending):
             f" · 到期待补{len(pending)}批。仅计可核对批次，按笔统计。"]
 
 
-def forecast_value(text, year):
-    """Only accept explicit three-year parent-profit forecasts in CNY 100 million."""
-    import re
+def _table_values(text, year):
+    """Match a consecutive year header and one explicitly labelled, full-width profit row."""
+    text = re.sub(r"\s+", " ", text.replace("（", "(").replace("）", ")"))
+    heads = list(re.finditer(r"(?<!\w)(?:20\d\d[AaEe]?\s+){3,5}20\d\d[Ee]\b", text))
+    amount = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    for i, head in enumerate(heads):
+        cols = head[0].upper().split()
+        offset = len(cols) - 3
+        if offset not in (1, 2) or cols[offset:] != [f"{year+n}E" for n in range(3)]:
+            continue
+        if any(v not in (str(y), f"{y}A") for v, y in zip(cols[:offset], range(year-offset, year))):
+            continue
+        end = heads[i+1].start() if i+1 < len(heads) else len(text)
+        part = text[head.end():min(end, head.end()+330)]
+        row = (r"(?:^|\s)归母净利润\s*\(\s*(百万元|亿元)\s*\)\s*"
+               + rf"({amount}(?:\s+{amount}){{{len(cols)-1}}})(?=\s|$)(?!\s+[-+(\d])")
+        for match in re.finditer(row, part):
+            divisor = 100 if match[1] == "百万元" else 1
+            numbers = [float(v.replace(",", "")) / divisor for v in match[2].split()]
+            yield numbers[offset-1], numbers[offset], .501 / divisor
 
+
+def forecast_value(text, year, prior_profit=None):
+    """Only accept explicit three-year parent-profit forecasts in CNY 100 million."""
     year = int(year)
     y0, y1, y2 = [f"(?:20)?{n % 100:02d}" for n in range(year, year + 3)]
     years = rf"(?<!\d){y0}(?:[-~—–至]{y2}|[/、]{y1}[/、]{y2})年"
@@ -139,19 +168,36 @@ def forecast_value(text, year):
               r"(?:为|约|达|将|分别|预计|至|有望|可|实现|上调|下调|调整|预测|是|在|:|：|维持){0,6}")
     clean = re.sub(r"\s", "", text).replace("／", "/").replace("－", "-")
     values = {float(m[1]) for m in re.finditer(phrase + sequence, clean)}
-    if len(values) == 1:
-        return _number(values.pop())
+    tables = set()
+    if _number(prior_profit) is not None:
+        prior = prior_profit / 1e8
+        for history, prediction, tolerance in _table_values(text, year):
+            if not math.isclose(history, prior, rel_tol=.005, abs_tol=tolerance):
+                return None
+            tables.add(prediction)
+    if len(values) > 1 or len(tables) > 1:
+        return None
+    if values and tables and abs(next(iter(values)) - next(iter(tables))) > .051:
+        return None
+    if tables or values:
+        return _number((tables or values).pop())
+
+
+def expectation(fy):
+    entries = fy.get("estimates", [])
+    if (len(entries) < 2 or len({v["org"] for v in entries}) != len(entries)
+            or any(_number(v.get("value")) is None for v in entries)):
+        return None
+    value = median(e["value"] for e in entries)
+    if value > 0:
+        return dict(n=len(entries), value=value, gap=100 * (fy["profit"] / 1e8 / value - 1))
 
 
 def broker_line(fy):
-    from statistics import median
-
-    entries = fy.get("estimates", [])
-    if len(entries) < 2 or len({v["org"] for v in entries}) != len(entries):
+    item = expectation(fy)
+    if not item:
         return ""
-    value = median(e["value"] for e in entries)
-    if value <= 0:
-        return ""
-    delta = 100 * (fy["profit"] / 1e8 / value - 1)
-    return (f"{fy['period'][:4]}年归母净利较{len(entries)}家机构当年9至12月预测中位数"
-            f"{value:.2f}亿元偏差{delta:+.1f}%。仅为研报样本。")
+    earlier = min(fy.get(k) or fy["notice"] for k in ("first_guidance", "forecast", "flash"))
+    known = f"此前{earlier}已有预告或快报。" if earlier < fy["notice"] else ""
+    return (f"{fy['period'][:4]}年归母净利较{item['n']}家机构当年9至12月预测中位数"
+            f"{item['value']:.2f}亿元偏差{item['gap']:+.1f}%。{known}仅为研报样本。")

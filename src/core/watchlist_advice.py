@@ -6,6 +6,7 @@ from statistics import mean, median
 
 from exchange_calendars.errors import RequestedSessionOutOfBounds
 
+from src.core import watchlist_horizons as horizons
 from src.core.watchlist_data import INDEX, TZ, daily, number, optional
 from src.core.watchlist_earnings import summary as earnings_summary
 from src.core.watchlist_evidence import trial_results
@@ -95,7 +96,7 @@ def views(day, row, quote, fact, news):
 def deadlines(calendar, signal):
     session = calendar.date_to_session(signal)
     dates = {}
-    for h in (1, 5, 10, 20, 60):
+    for h in (1, 5, 10, 20, 40, 60):
         try:
             dates[h] = calendar.session_offset(session, h).date().isoformat()
         except RequestedSessionOutOfBounds:
@@ -219,6 +220,9 @@ def bind_delivery(record, receipt):
             r"https://data\.eastmoney\.com/notices/detail/\d{6}/(AN\d+)\.html", value)}
         record["notice_ids"] = sorted(set(record["notice_ids"]) | links)
     lines = {line for text in cards for line in text.splitlines()}
+    for event_call in record.get("annual_events", []):
+        if event_call["mark"] in cards and event_call["horizons"]["line"] in lines and receipt.get("confirmed_at"):
+            event_call["confirmed_at"] = receipt["confirmed_at"]
     trial = record.get("rank_trial")
     if trial and trial.get("mark") in cards and receipt.get("confirmed_at"):
         trial["confirmed_at"] = receipt["confirmed_at"]
@@ -229,6 +233,9 @@ def bind_delivery(record, receipt):
                 call["check"]["verified"] = True
             if call.get("evidence_line") in lines and call.get("action") == BUY:
                 call["evidence_confirmed"] = True
+            window = call.get("horizons")
+            if window and window["line"] in lines and call.get("check", {}).get("verified"):
+                window["verified"] = True
             swing = call.get("swing_risk")
             if swing and swing["line"] in lines and call.get("check", {}).get("verified"):
                 swing["verified"] = True
@@ -492,6 +499,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     trials = {}
     busy, ten_due, paired = {}, [], []
     allocations = {}
+    windows, window_due, report_due = {}, [], []
     waiting = 0
     screened_waiting = 0
     screened_events = []
@@ -502,13 +510,17 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
         if signal >= day or record.get("published") is not True:
             continue
         observations = record.get("calls", []) + record.get("screened", [])
-        if not observations:
+        if not observations and not record.get("annual_events"):
             continue
         limits = deadlines(calendar, signal)
         if 1 not in limits:
             waiting += sum(bool(c.get("confirmed_at")) for c in record.get("calls", []))
             screened_waiting += sum(bool(c.get("confirmed_at")) for c in record.get("screened", []))
             continue
+        if limits.get(40) and limits[40] <= day:
+            for report in record.get("annual_events", []):
+                if timely(report, signal, limits[1]):
+                    report_due.append((signal, report, limits[1], limits[40]))
         for c in observations:
             if c.get("version") != VERSION or not timely(c, signal, limits[1]):
                 continue
@@ -533,6 +545,12 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                         c.setdefault("overlap_of", origin)
                     elif not c.get("overlap_of"):
                         trials[key] = signal, c
+                        code = c["code"]
+                        if (c["term"] == 5 and (c.get("horizons") or {}).get("verified")
+                                and windows.get(code, "") <= signal):
+                            windows[code] = limits.get(40, "9999-12-31")
+                            if windows[code] <= day:
+                                window_due.append((signal, c, limits[1], windows[code]))
                         trial = c.get("ten") or {}
                         if (c["term"] == 5 and trial.get("verified")
                                 and (trial.get("keep") is not None or trial.get("risk"))
@@ -576,6 +594,9 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 continue
             due.append((signal, c, limits[1]))
     if ongoing is not None:
+        for code, limit in windows.items():
+            if limit > day:
+                ongoing[code, 40] = limit, None
         for code, limit in busy.items():
             if limit > day:
                 ongoing[code, 10] = limit, allocations[code]
@@ -594,6 +615,8 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     requests.extend((c["code"], day) for _, c, _ in checkpoints)
     requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("overlap_of"))
     requests.extend((c["code"], end) for _, c, _, end in reversed(ten_due))
+    requests.extend((c["code"], end) for _, c, _, end in reversed(window_due + report_due)
+                    if not c["horizons"].get("results"))
     jobs = list(dict.fromkeys(requests))[:32]
     progress = []
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -631,6 +654,19 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                         label += f" · 风控模拟投入{trial['risk']['weight']:.0%}"
                     events.append(f"{signal[5:]} {c['name']} · 10日模拟{label} · 原试买净{result['net']:+.2f}%"
                                   f" · 超额{result['alpha']:+.2f}个百分点")
+        for signal, c, start, end in window_due + report_due:
+            task = tasks.get((c["code"], end))
+            if not task or c["horizons"].get("results"):
+                continue
+            dates = [s.date().isoformat() for s in calendar.sessions_in_range(start, end)]
+            # The filing study has no buy direction. Keep it out of the official scorecard.
+            results = horizons.settle(dict(c, action=c.get("action", WAIT)), dates, task.result() or {},
+                                      index, settled_result)
+            if results:
+                c["horizons"].update(results=results, scored_on=day)
+                line = " / ".join(f"{v['net']:+.2f}%" for v in results.values())
+                label = "年报观察" if "period" in c["horizons"] else "同起点"
+                events.append(f"{signal[5:]} {c['name']} · {label}10/20/40日模拟净收益 {line}")
         for signal, c, dates in checkpoints:
             task = tasks.get((c["code"], day))
             prices = paper(task.result() or {}, index, dates) if task else None
@@ -654,4 +690,5 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
                 unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced))
                 + list(trial_results(formal, unpriced)) + earnings_summary(paired, pending)
-                + risk_summary(paired, pending) + swing_summary(formal, unpriced))
+                + risk_summary(paired, pending) + swing_summary(formal, unpriced)
+                + horizons.summary(window_due) + horizons.annual_summary(report_due))

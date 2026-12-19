@@ -16,11 +16,12 @@ from uuid import uuid4
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from src.core.watchlist_advice import (
-    BUY, MODEL_REJECTION, VERSION, deadlines, model_caution, propose, review_calls, screened_out, timely,
+    BUY, COST, MODEL_REJECTION, VERSION, deadlines, model_caution, propose, review_calls, screened_out, timely,
 )
 from src.core.watchlist_card import build_cards, literal
 from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optional
+from src.core import watchlist_horizons as horizons
 from src.core.watchlist_earnings import annotate, broker_line, explanation
 from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
@@ -546,9 +547,15 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
     trial = {}
     risk_note = ""
+    annual_events = []
     if not replay:
         annotate(calls, analyses, facts, {code for code, h in ongoing if h == 10})
         risk_note = allocate(calls, analyses, facts, bars, bars.get(INDEX, {}), day, ongoing)
+        horizons.annotate(calls, analyses, facts, bars, bars.get(INDEX, {}), day, ongoing)
+        if any((facts.get(c, {}).get("earnings") or {}).get("estimates") for c in codes):
+            previous_session = calendar.session_offset(calendar.date_to_session(day), -1).date().isoformat()
+            annual_events = horizons.annual_events(codes, analyses, facts, bars, bars.get(INDEX, {}), day,
+                                                   previous_session, COST)
     if any(facts.get(c, {}).get("research_checked") or facts.get(c, {}).get("research") for c in assessments):
         compare_trials(calls, analyses, assessments)
         trial = rank_trial(eligible, assessments, len(picks))
@@ -606,7 +613,7 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     gaps = {c for c in names if notices is None or notices.get(c, []) is None}
     history[day] = dict(calls=[] if replay else calls, ranges=[] if replay else ranges,
                         rank_trial={} if replay else trial, evidence={} if replay else assessments,
-                        screened=screened, notice_ids=notice_ids, alerts=assessment["alerts"],
+                        annual_events=annual_events, screened=screened, notice_ids=notice_ids, alerts=assessment["alerts"],
                         notice_checked=sorted(set(names) - gaps), notice_gaps=sorted(gaps),
                         financials={} if replay else evidence_at_issue, research={} if replay else research,
                         sectors=screening.get("sectors", {}),
