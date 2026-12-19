@@ -3,8 +3,10 @@ name: 股票日报盘中观察
 on:
   schedule:
     # UTC. Warm up ahead of Shanghai 10:35. A queued second wake checks the same receipt.
-    - cron: '38 1 * * 1-5'
+    - cron: '53 1 * * 1-5'
     - cron: '18 2 * * 1-5'
+    # Three later reads of completed 30-minute bars. The scheduler can be delayed.
+    - cron: '7 3,5,6 * * 1-5'
 
 permissions:
   contents: read
@@ -29,7 +31,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: 只安装行情、交易日历和加密依赖
-        run: python -m pip install 'exchange-calendars>=4.13.0' 'requests>=2.31' 'PyNaCl>=1.5' lxml
+        run: python -m pip install --no-compile 'exchange-calendars>=4.13.0' 'requests>=2.31' 'PyNaCl>=1.5' lxml
       - name: 首小时核验与模拟调整
         id: scan
         env:
@@ -39,6 +41,14 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.WATCHLIST_APP_SECRET }}
           FEISHU_CHAT_ID: ${{ secrets.WATCHLIST_CHAT_ID }}
         run: python -m scripts.watchlist_intraday
+      - name: 仅留存加密补充观察
+        if: steps.scan.outputs.observed == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: watchlist-checkpoints-v1
+          path: private/watchlist-checkpoints-v1.box
+          if-no-files-found: error
+          retention-days: 7
       - name: 仅留存加密信号和回执
         if: steps.scan.outputs.saved == 'true'
         uses: actions/upload-artifact@v6

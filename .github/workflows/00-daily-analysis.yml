@@ -68,10 +68,9 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
       
-      - name: 安装依赖
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: 安装交易日历、归档和投递依赖
+        if: env.IS_ISSUE == 'true'
+        run: python -m pip install --no-compile 'exchange-calendars>=4.13.0' 'requests>=2.31' 'PyNaCl>=1.5' lxml
       
       - name: 创建必要目录
         run: |
@@ -103,6 +102,12 @@ jobs:
       - name: 本期已有加密回执
         if: steps.issue.outputs.action == 'skip' && steps.issue.outputs.day != ''
         run: echo 'The due issue was already delivered.'
+
+      - name: 仅在生成分析时安装完整依赖
+        if: env.IS_ISSUE != 'true' || steps.issue.outputs.action == 'generate'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-compile -r requirements.txt
 
       - name: 执行股票分析
         if: env.IS_ISSUE != 'true' || steps.issue.outputs.action == 'generate'
@@ -520,7 +525,8 @@ jobs:
               echo "::error::Watchlist generation failed. No report was sent."
               exit 1
             }
-            # Limit telemetry to elapsed seconds. Report contents stay private.
+            # Elapsed seconds and aggregate successful searches only.
+            grep -E '^watchlist-search-success bocha=[0-9]+ anspire=[0-9]+$' logs/watchlist-generation.log || true
             grep -E '^watchlist-timing data=[0-9]+[.][0-9] analysis=[0-9]+[.][0-9] review=[0-9]+[.][0-9]$' logs/watchlist-generation.log || true
           elif [ "$MODE" = "market-only" ]; then
             python main.py --market-review $FORCE_RUN_ARG

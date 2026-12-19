@@ -277,6 +277,13 @@ def stage_experiment(day):
                     receipts.setdefault(item["day"], item)
         except Exception as exc:
             print(f"::warning::Intraday evidence unavailable ({type(exc).__name__}). No unverified adjustment.")
+    try:
+        from src.core.watchlist_checkpoints import FOLLOW
+        follow = latest(FOLLOW)
+        if follow and follow["day"] == day:
+            receipts["checkpoints"] = follow["checks"]
+    except Exception as exc:
+        print(f"::warning::Intraday checkpoint archive unavailable ({type(exc).__name__}).")
     path.write_text(json.dumps(receipts), encoding="utf-8")
 
 

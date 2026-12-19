@@ -634,6 +634,14 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
         except Exception as exc:
             logger.warning("Paper comparison deferred (%s)", type(exc).__name__)
             edition["paper"] = "模拟账户待核，本期不展示未经核验的收益。"
+    if not replay and receipts is not None:
+        from src.core.watchlist_checkpoints import close_note
+        checks = receipts.get("checkpoints", [])
+        summary = optional(close_note, dict(checks=checks))
+        if not summary and day >= paper.FIRST_SESSION:
+            summary = "补充观察未取得有效记录。"
+        if summary:
+            edition["paper"] = "\n".join(filter(None, (edition.get("paper"), summary)))
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
@@ -657,9 +665,20 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                                  "seen": [a["id"] for c in codes for a in (notices or {}).get(c, [])]})
     if not replay and receipts is not None and day >= paper.FIRST_SESSION:
         history[day]["orders"] = orders
+        history[day]["checkpoints"] = receipts.get("checkpoints", [])
         if duel:
             history[day]["duel"] = duel
     return path
+
+
+def search_totals(pipeline):
+    """Only successful search counts. Never print keys, tickers, queries or response text."""
+    service = getattr(pipeline, "search_service", None)
+    totals = Counter()
+    for provider in getattr(service, "_providers", ()):
+        if provider.name in ("Anspire", "Bocha"):
+            totals[provider.name] += sum(getattr(provider, "_key_usage", {}).values())
+    return f"watchlist-search-success bocha={totals['Bocha']} anspire={totals['Anspire']}"
 
 
 def main():
@@ -709,6 +728,7 @@ def main():
     pipeline = StockAnalysisPipeline(config=cfg, query_id=uuid4().hex, query_source="cli", research_briefs=briefs)
     results = pipeline.run(stock_codes=codes, send_notification=False) if codes else []
     analyzed = monotonic()
+    print(search_totals(pipeline))
     analyses = {canonical_stock_code(r.code): summarize(r) for r in results}
     if not any(r["valid"] for r in analyses.values()):
         raise RuntimeError("本次个股解读均未完成，请查看行情与模型状态")

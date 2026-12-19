@@ -8,7 +8,7 @@ from math import isfinite
 from src.core.watchlist_card import encoded_size, literal, md
 from src.core.watchlist_data import INDEX, TZ, announcements, daily, get, optional, symbol
 from src.core.watchlist_paper import (
-    DAYS, cents, frame, in_range, liquid, money, opening, previous, quantity, scoreboard,
+    DAYS, cents, confirmed, in_range, liquid, money, opening, previous, quantity, scoreboard,
 )
 from src.core.watchlist_tracking import RISK
 
@@ -27,10 +27,10 @@ def bar(rows, stamp):
     return (*values, volume)
 
 
-def first_hour(code, day, prev, series):
+def first_hour(code, day, prev, series, rows=None):
     if prev not in series:
         return None
-    rows = hourly(code)
+    rows = hourly(code) if rows is None else rows
     op, close, high, low, volume = bar(rows, day + " 10:30:00")
     last = cents(series[prev][1])
     if abs(bar(rows, prev + " 15:00:00")[1] - last) > 1:
@@ -157,28 +157,45 @@ def render(day, state, orders, names, quotes, notices):
     return dict(day=day, version=1, card=card, opens=opens, complete=complete, changes=changes)
 
 
-def scan(day, calendar, history):
+def universe(day, calendar, history):
     state = previous(history, day)
     if state["n"] >= DAYS:
         # Continue price checks without opening another experiment or carrying old positions forward.
         from src.core.watchlist_paper import initial
         state = initial()
         state["n"] = DAYS
-    prev, orders, series = frame(day, calendar, history, state)
+    prev = calendar.previous_session(day).date().isoformat()
     state["stale"] = bool(state.get("day") and state["day"] != prev)
     record = history.get(prev, {})
     names = {c: row.get("name") or c for c, row in record.get("watch", {}).items()}
     names.update({p["code"]: p["name"] for p in record.get("picks", []) if record.get("published") is True})
-    names.update({c: p["name"] for c, p in orders.items()})
+    if record.get("published") is True:
+        names.update({c: p["name"] for c, p in record.get("orders", {}).items() if c in names})
+        for c in record.get("calls", []):
+            if c.get("term") == 20 and c.get("name"):
+                names[c["code"]] = c["name"]
     for book in ("A", "B"):
         names.update({c: p["name"] for c, p in state[book]["holdings"].items()})
+    return prev, record, state, names
+
+
+def scan(day, calendar, history):
+    """Independent I/O in parallel. One quote per provider and symbol for both accounts."""
+    prev, record, state, names = universe(day, calendar, history)
     if not names:
         return None
-    series[INDEX] = optional(daily, INDEX, day, default={})
     since = datetime.combine(datetime.fromisoformat(prev).date(), time(15), TZ)
     cutoff = datetime.combine(datetime.fromisoformat(day).date(), time(10, 30), TZ)
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        updates = pool.submit(optional, announcements, list(names), since, cutoff)
-        jobs = {k: pool.submit(optional, first_hour, k, day, prev, series.get(k, {})) for k in [INDEX, *names]}
-        quotes = {k: job.result() for k, job in jobs.items()}
-    return render(day, state, orders, names, quotes, updates.result())
+    codes = [INDEX, *names]
+    with ThreadPoolExecutor(max_workers=6) as primary, ThreadPoolExecutor(max_workers=6) as secondary:
+        daily_jobs = {k: primary.submit(optional, daily, k, day, default={}) for k in codes}
+        hour_jobs = {k: secondary.submit(optional, hourly, k, default=[]) for k in codes}
+        notices = optional(announcements, list(names), since, cutoff)
+        series = {k: job.result() for k, job in daily_jobs.items()}
+        quotes = {k: optional(first_hour, k, day, prev, series[k], hour_jobs[k].result()) for k in codes}
+    orders = confirmed(record, prev, day, series)
+    names.update({c: p["name"] for c, p in orders.items()})
+    from src.core.watchlist_checkpoints import reference
+    packet = render(day, state, orders, names, quotes, notices)
+    packet["reference"] = reference(prev, state, orders, names, series, quotes, notices)
+    return packet

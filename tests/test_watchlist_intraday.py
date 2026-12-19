@@ -207,6 +207,7 @@ def test_scheduled_to_encrypted_receipt_then_evening(tmp_path, monkeypatch):
             issue.RECEIPT: dict(day=PREV, receipts=["id"], cards=[["建议", "复核"]],
                                 confirmed_at=PREV + "T21:05+08:00")}
     monkeypatch.setattr(runner, "latest", data.get)
+    monkeypatch.setattr(live, "hourly", lambda k: [])
     monkeypatch.setattr(live, "first_hour", lambda k, *a: QUOTE if k == CODE else BENCH)
     monkeypatch.setattr(live, "announcements", lambda *a: {})
     monkeypatch.setattr(live, "daily", lambda *a: {})
@@ -239,6 +240,7 @@ def test_scheduled_to_encrypted_receipt_then_evening(tmp_path, monkeypatch):
     assert packet["card"] == json.loads(sent[0]["content"])
     assert packet["changes"] == {CODE: "enter"}
     monkeypatch.setattr(issue, "saved_issues", lambda *a, **k: iter([packet]))
+    monkeypatch.setattr(issue, "latest", lambda _: None)
     issue.stage_experiment(DAY)
     receipts = json.loads(issue.HISTORY.with_name("paper-input.json").read_text())
     monkeypatch.setattr(live, "afternoon", lambda *a: (995, 990))
@@ -256,8 +258,9 @@ def test_schedule_only_and_no_paid_keys():
     assert wf["permissions"] == {"contents": "read", "actions": "read"}
     job = wf["jobs"]["observe"]
     assert job["environment"] == "stock-daily"
-    assert set(job["steps"][-2]["env"]) == {"GH_TOKEN", "FEISHU_APP_ID", "FEISHU_APP_SECRET",
-                                            "FEISHU_CHAT_ID", "WATCHLIST_ARCHIVE_KEY"}
+    scan = next(s for s in job["steps"] if s.get("id") == "scan")
+    assert set(scan["env"]) == {"GH_TOKEN", "FEISHU_APP_ID", "FEISHU_APP_SECRET",
+                                "FEISHU_CHAT_ID", "WATCHLIST_ARCHIVE_KEY"}
     assert job["steps"][-1]["with"]["path"] == f"private/{paper.SIGNALS}.box"
 
 
