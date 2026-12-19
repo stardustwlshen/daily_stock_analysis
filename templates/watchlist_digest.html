@@ -108,6 +108,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% else %}<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth }}</div>{% endif %}</header>
 {% if edition.replay %}<div class="notice">历史样报与公开榜单分列，均不计入正式群报业绩。持有、观望等是当时的意见，今日强度按收盘资料复核。</div>{% endif %}
 {% set grade = edition.assessment %}
+{% if edition.trials %}<div class="notice"><b>今日建议</b>　{{ edition.trials }}</div>{% endif %}
 {% macro update(u) %}<article><b>{{ u.title }}</b>{% if u.url %}<a href="{{ u.url }}">{{ u.text }}</a>{% else %}{{ u.text }}{% endif %}
 {% if u.question %}<p class="ask">{{ u.question }}</p>{% endif %}</article>{% endmacro %}
 {% if edition.updates %}<section class="changebox"><h2>本期变化</h2>
@@ -133,7 +134,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <div class="inside">{% for line in grade.screened %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
 {% if edition.events %}<details class="history"><summary><b>节点结算与补录 · {{ edition.events|length }} 项 ＋</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
-{% if edition.weekly %}<details class="history"><summary><b>周五策略成绩单 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
+{% if edition.weekly %}<details class="history"><summary><b>每周复盘 · 策略与模拟试买 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.featured %}<p class="guide">原评保留当期模型意见，分数为情绪评分。今日强度按相对表现、盈利、现金流及风险公告更新。</p>{% endif %}
 <nav aria-label="查看个股分析">{% for s in watch+picks %}<a href="#stock-{{ s.code }}">{{ s.name }}</a>{% endfor %}</nav>
 <div class="section"><h2><i>01</i>我的自选</h2><small>{{ watch|length }} 只 · 点开查看依据与反证</small></div>

@@ -89,6 +89,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             focus = []
             featured = edition.get("featured") or []
             grade = edition.get("assessment") or {}
+            if edition.get("trials"):
+                focus.append(md("**今日建议**　" + literal(edition["trials"])))
             if grade.get("changes"):
                 focus.append(md("**建议到期**　" + literal(grade["changes"][0].split("｜")[0])))
             if edition.get("replay"):
@@ -226,7 +228,7 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                       ["\n".join(literal(r["line"] + (" · " + r["nodes"] if r.get("nodes") else ""))
                                                  for r in batch)]))
             if edition.get("weekly"):
-                elements.append(panel("周五策略成绩单", ["\n".join(edition["weekly"])]))
+                elements.append(panel("每周复盘 · 策略与模拟试买", ["\n".join(literal(s) for s in edition["weekly"])]))
             elements.append(md(f"[规则榜]({source}) · 超额对比沪深300 · 跟踪强度按行情与公开资料更新，"
                                "原评为模型意见。选股跟踪未扣费，建议另计模拟成本。", "notation"))
         weekday = "一二三四五六日"[trade_day.weekday()]

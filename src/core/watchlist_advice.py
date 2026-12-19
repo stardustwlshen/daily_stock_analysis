@@ -2,7 +2,7 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time
-from statistics import mean
+from statistics import mean, median
 
 from exchange_calendars.errors import RequestedSessionOutOfBounds
 
@@ -16,7 +16,8 @@ VERSION = "v1"
 MODEL_REJECTION = "复核偏谨慎"
 GUIDE = ("试买只做模拟，超额表现仍待验证。次日区间取近60日相对前收的最大日内偏离第49小值，覆盖不等于盈利。"
          "5 / 20 / 60 个交易日，从次日开盘到期末收盘。试买按往返成本 0.20 个百分点估算，"
-         "扣费后盈利且跑赢沪深300才算命中。回避看股价是否下跌，观望统计错过的盈利且跑赢机会。同向建议到期前不重复计数。")
+         "扣费后盈利且跑赢沪深300才算命中。回避看股价是否下跌，观望统计错过的盈利且跑赢机会。"
+         "同股同期限试买到期前只跟踪，即使中途改判也不重复计入。")
 
 
 def model_caution(row):
@@ -130,9 +131,10 @@ def screened_out(day, calendar, code, row, quote, fact, news):
             for h, tag in tags.items() if tag.get("veto_model")]
 
 
-def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=None):
+def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=None, *, ongoing=None):
     due = deadlines(calendar, day)
-    old = {(c["code"], c["term"]): c["action"] for c in (previous or {}).get("calls", [])
+    old = {(c["code"], c["term"]): "跟踪" if c.get("overlap_of") else c["action"]
+           for c in (previous or {}).get("calls", [])
            if previous.get("published") is True and c.get("version") == VERSION and c.get("confirmed_at")}
     proposals = []
     for c in codes:
@@ -142,7 +144,24 @@ def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=Non
         news = notices.get(c, []) if notices is not None else None
         decisions = views(day, row, q, fact, news)
         tags = comparisons(day, row, q, fact, news, decisions)
-        summary = "　".join(f"{TERMS[h]}{action}" for h, (action, _) in decisions.items())
+        labels = {h: action for h, (action, _) in decisions.items()}
+        for h, action in labels.items():
+            prior = (ongoing or {}).get((c, h))
+            if action == BUY and prior:
+                origin, original = prior
+                tags[h]["overlap_of"] = origin
+                labels[h] = "跟踪" if original else "观察"
+                if original:
+                    level = original.get("check", {})
+                    reason = f"沿用{origin[5:]}试买，不加仓"
+                    if level.get("verified") and level.get("level"):
+                        reason += f"，原复查价{level['level']:.2f}元"
+                    elif level.get("verified") and level.get("period"):
+                        reason += "，等新财报复查盈利和现金流"
+                    decisions[h] = BUY, reason
+                else:
+                    decisions[h] = BUY, "原试买已到期，重叠信号仍在延续，等新信号"
+        summary = "　".join(f"{TERMS[h]}{action}" for h, action in labels.items())
         mark = f"{c}　{summary}"
         lines = []
         for h, (action, reason) in decisions.items():
@@ -150,9 +169,15 @@ def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=Non
             when = " · " + stamp[5:] if stamp else " · 到期日待核"
             before = old.get((c, h))
             direction = f"{before} → {action}" if before and action != before else action
+            if tags[h].get("overlap_of"):
+                # Retain the independent rule horizon for the comparison only.
+                original = ongoing[c, h][1]
+                end = original.get("due") if original else None
+                when = " · " + end[5:] if end else (" · 到期日待核" if original else "")
+                direction = labels[h]
             lines.append(f"{TERMS[h]} {h}日{when} · {direction}　{reason}")
             if action != NONE:
-                if action == BUY:
+                if action == BUY and not tags[h].get("overlap_of"):
                     check = {"line": lines[-1]}
                     if h == 60:
                         check["period"] = fact["period"]
@@ -313,29 +338,62 @@ def comparison_scores(records, incomplete):
     for (term, label), pairs in sorted(groups.items()):
         dates = len({s for s, _ in pairs})
         calls = [c for _, c in pairs]
-        stocks = {}
-        for c in calls:
-            stocks.setdefault(c["code"], []).append(c["result"]["alpha"])
+        stocks = {c["code"] for c in calls}
         alpha = mean(c["result"]["alpha"] for c in calls)
         net = mean(c["result"]["net"] for c in calls)
         line = (f"对照 · {label}的{term}日试买 · {dates}期{len(stocks)}股{len(calls)}笔"
                 f" · 若买入，净亏{sum(c['result']['net'] < -1e-9 for c in calls)}笔"
                 f"、盈利且跑赢{sum(c['result']['win'] for c in calls)}笔"
                 f" · 平均净收益{net:+.2f}% · 平均超额{alpha:+.2f}个百分点")
-        if len(stocks) > 1:
-            top = max(stocks, key=lambda code: sum(stocks[code]))
-            rest = mean(c["result"]["alpha"] for c in calls if c["code"] != top)
-            name = next(c["name"] for c in calls if c["code"] == top)
-            line += f" · 剔除贡献最高的{name}后{rest:+.2f}个百分点"
+        line += contribution_check(calls)
         yield line + (" · 样本少" if dates < 10 or len(stocks) < 3 else "")
+
+
+def contribution_check(calls):
+    """Recompute the mean after removing every observation of the largest contributor."""
+    totals = {}
+    for call in calls:
+        code = call["code"]
+        totals[code] = totals.get(code, 0) + call["result"]["alpha"]
+    if len(totals) < 2:
+        return ""
+    top = max(totals, key=totals.get)
+    name = next(c["name"] for c in calls if c["code"] == top)
+    rest = mean(c["result"]["alpha"] for c in calls if c["code"] != top)
+    return f" · 剔除贡献最高的{name}后{rest:+.2f}个百分点"
+
+
+def overlap_comparison(records, incomplete):
+    """Summarize first trials and keep distinct overlapping signals as a separate benchmark."""
+    def score(group):
+        alpha = mean(c["result"]["alpha"] for c in group)
+        hits = sum(c["result"]["win"] for c in group)
+        return f"命中{hits}/{len(group)}，平均超额{alpha:+.2f}个百分点"
+
+    for term in TERMS:
+        pairs = [(s, c) for s, c in records if c["term"] == term and c["action"] == BUY
+                 and (s, term) not in incomplete and not c.get("screened")]
+        first = [c for _, c in pairs if not c.get("overlap_of")]
+        if not first:
+            continue
+        typical = median(c["result"]["alpha"] for c in first)
+        line = f"{term}日模拟试买 · 首笔{score(first)}，超额中位数{typical:+.2f}个百分点"
+        line += contribution_check(first)
+        if len(pairs) > len(first):
+            line += f" · 含重叠信号{score([c for _, c in pairs])} · 重叠{len(pairs)-len(first)}笔，仅作对照"
+        if len({s for s, c in pairs if not c.get("overlap_of")}) < 10 or len({c["code"] for c in first}) < 3:
+            line += " · 样本少"
+        yield line
 
 
 def summarize(records, incomplete=()):
     lines = []
     for term, title in TERMS.items():
-        contrast = matched_comparison(records, term, incomplete)
-        if contrast:
-            lines.append(contrast)
+        for scope in ("自选", "候选", None):
+            group = [(s, c) for s, c in records if c.get("scope") == scope]
+            contrast = matched_comparison(group, term, incomplete)
+            if contrast:
+                lines.append((scope or "未分类") + " · " + contrast)
         for action in (BUY, AVOID, WAIT):
             pairs = [(s, c["result"]) for s, c in records if c["term"] == term and c["action"] == action]
             if not pairs:
@@ -414,9 +472,10 @@ def review_condition(call, signal, day, calendar, start, bars, fact):
     return None
 
 
-def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, facts=None):
-    """Only a new or changed direction starts a new episode before its original expiry."""
+def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, facts=None, ongoing=None):
+    """Track direction changes separately from the first open trial per security and term."""
     active, due, records, events = {}, [], [], []
+    trials = {}
     waiting = 0
     screened_waiting = 0
     screened_events = []
@@ -447,7 +506,18 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
             active[key] = c
             if not c.get("due"):
                 c["due"] = limits.get(c["term"])
-            if (c["action"] == BUY and not c.get("result") and not c.get("screened")
+            if not c.get("screened"):
+                if c["code"] in record.get("watch", {}):
+                    c["scope"] = "自选"
+                elif any(p["code"] == c["code"] for p in record.get("picks", [])):
+                    c["scope"] = "候选"
+                if c["action"] == BUY:
+                    origin, first = trials.get(key, (None, None))
+                    if first and (not first["due"] or first["due"] > signal):
+                        c.setdefault("overlap_of", origin)
+                    elif not c.get("overlap_of"):
+                        trials[key] = signal, c
+            if (c["action"] == BUY and not c.get("result") and not c.get("screened") and not c.get("overlap_of")
                     and (c.get("check") or {}).get("verified") and (not c["due"] or day <= c["due"])):
                 code = c["code"]
                 line = review_condition(c, signal, day, calendar, limits[1], (bars or {}).get(code, {}),
@@ -462,6 +532,8 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 elif c["check"].get("through") != day:
                     unchecked.add(c["name"] + "收盘价")
             if not c["due"] or c["due"] > day:
+                if c.get("overlap_of"):
+                    continue
                 if c.get("screened"):
                     screened_waiting += 1
                     continue
@@ -475,10 +547,21 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 records.append((signal, c))
                 continue
             due.append((signal, c, limits[1]))
-    # Give delivered calls priority, then screened observations, then interim marks.
-    requests = [(c["code"], c["due"]) for _, c, _ in reversed(due) if not c.get("screened")]
+    if ongoing is not None:
+        for key, last in active.items():
+            if key[2]:
+                continue
+            origin, first = trials.get(key, (None, None))
+            if first and (not first["due"] or first["due"] > day):
+                ongoing[key[:2]] = origin, first
+            elif last.get("overlap_of") and (not last["due"] or last["due"] > day):
+                ongoing[key[:2]] = last["overlap_of"], None
+    # Give delivered calls priority. A legacy comparison cannot displace a live review.
+    requests = [(c["code"], c["due"]) for _, c, _ in reversed(due)
+                if not c.get("screened") and not c.get("overlap_of")]
     requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("screened"))
     requests.extend((c["code"], day) for _, c, _ in checkpoints)
+    requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("overlap_of"))
     jobs = list(dict.fromkeys(requests))[:32]
     progress = []
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -499,7 +582,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                     screened_events.append(f"{signal[5:]} {c['name']} · {c['veto_model']}未选 · {c['term']}日"
                                            f" · 若买入净{result['net']:+.2f}% · 超额{result['alpha']:+.2f}个百分点"
                                            f" · 最大回撤{result['drawdown']:.2f}%")
-                else:
+                elif not c.get("overlap_of"):
                     events.append(event(signal, c))
         for signal, c, dates in checkpoints:
             task = tasks.get((c["code"], day))
@@ -509,9 +592,11 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 progress.append(f"{signal[5:]} {c['name']} · 中线试买第{len(dates)}/60日 · 未结算"
                                 f" · 暂估净{net:+.2f}% · 超额{net-prices['benchmark']:+.2f}个百分点"
                                 f" · 最大回撤{prices['drawdown']:.2f}%")
-    formal = [(s, c) for s, c in records if not c.get("screened")]
+    formal = [(s, c) for s, c in records if not c.get("screened") and not c.get("overlap_of")]
     screened = [(s, c) for s, c in records if c.get("screened")]
-    missing = [(s, c["term"]) for s, c, _ in due if not c.get("result") and not c.get("screened")]
+    missing = [(s, c["term"]) for s, c, _ in due if not c.get("result")
+               and not c.get("screened") and not c.get("overlap_of")]
+    unpriced = {(s, c["term"]) for s, c, _ in due if not c.get("result") and c["action"] == BUY}
     gaps = [(s, c["term"]) for s, c, _ in due if not c.get("result") and c.get("screened")]
     audit = screened_events + list(comparison_scores(screened, set(gaps)))
     if screened or screened_waiting or gaps:
@@ -519,4 +604,4 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                      " · 只看模型单独拦下的机会，不计入正式建议。汇总只含同日同期限已全部结算的记录。")
     return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
                 missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
-                unchecked=sorted(unchecked))
+                unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced)))

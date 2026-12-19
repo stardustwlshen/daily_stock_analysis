@@ -3,10 +3,10 @@ name: 股票日报定时检查
 on:
   schedule:
     # Shanghai wall time. Early arrivals can only prepare a draft or inspect history.
-    - cron: '54 10,11 * * 1-5'   # 18:54, 19:54
+    - cron: '54 10 * * 1-5'      # 18:54
     - cron: '4 13 * * 1-5'       # 21:04
-    - cron: '34 14,15 * * 1-5'   # 22:34, 23:34
-    - cron: '19 17,21 * * 1-5'   # following morning 01:19, 05:19
+    - cron: '34 14 * * 1-5'      # 22:34
+    - cron: '19 21 * * 1-5'      # following morning 05:19
     - cron: '4 0 * * 2-6'        # 08:04
     - cron: '49 6 * * 1-5'       # 14:49 audit, also covers delayed schedule events
   workflow_dispatch:

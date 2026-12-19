@@ -1,4 +1,6 @@
 A 股收盘观察｜{{ day }}
+{% if edition.trials %}今日建议　{{ edition.trials }}
+{% endif %}
 {% if edition.updates %}本期变化
 {% for u in edition.updates %}{{ u.title }}　{{ u.text }}{% if u.question %}　{{ u.question }}{% endif %}{% if u.url %}　{{ u.url }}{% endif %}
 {% endfor %}{% endif %}
@@ -63,7 +65,7 @@ A 股收盘观察｜{{ day }}
 {% for t in edition.compact %}{{ t.line }}
 {% endfor %}{% endif %}{% for line in edition.events %}{{ line }}
 {% endfor %}{% if edition.weekly %}
-周五策略成绩单
+每周复盘 · 策略与模拟试买
 {% for line in edition.weekly %}{{ line }}
 {% else %}可比样本尚不足。
 {% endfor %}{% endif %}

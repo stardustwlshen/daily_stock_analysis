@@ -307,7 +307,9 @@ def test_clock_can_only_dispatch_a_protected_main_job():
     triggers = workflow[True]
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert "schedule" not in daily[True]
-    assert "4 13 * * 1-5" in [row["cron"] for row in triggers["schedule"]]
+    assert sorted(row["cron"] for row in triggers["schedule"]) == sorted([
+        "54 10 * * 1-5", "4 13 * * 1-5", "34 14 * * 1-5", "19 21 * * 1-5", "4 0 * * 2-6", "49 6 * * 1-5",
+    ])
     assert workflow["permissions"] == {"actions": "write", "contents": "read"}
     job = workflow["jobs"]["tick"]
     assert job["if"] == "github.ref == 'refs/heads/main'"

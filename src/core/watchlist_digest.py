@@ -257,7 +257,7 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking, *,
     edition["featured"] = focus[:4]
     edition["compact"] = [r for r in edition["active"] if r not in edition["featured"]]
     edition["count_tracking"] = len(main)
-    edition["weekly"] = []
+    edition["weekly"] = list(edition.get("comparison", []))
     for stat in edition.get("stats", []):
         if "strategy" in stat:
             edition["weekly"].append(f"T+{stat['h']} {STRATEGIES.get(stat['strategy'], '其他')} · "
@@ -320,6 +320,7 @@ def followup_codes(history, day, calendar):
         for call in record.get("calls", []):
             if (call.get("version") != VERSION or call.get("action") != BUY
                     or not (call.get("check") or {}).get("verified") or call.get("repeat") or call.get("result")
+                    or call.get("overlap_of")
                     or (call.get("due") and call["due"] < day)):
                 continue
             if limits is None:
@@ -440,6 +441,34 @@ def snapshot(row):
     return {k: row.get(k) for k in ("thesis", "risk", "watch", "floor", "ceiling", "advice", "score")}
 
 
+def week_end(day, calendar):
+    today = date.fromisoformat(day)
+    tomorrow = deadlines(calendar, day).get(1)
+    if not tomorrow:
+        return today.weekday() == 4
+    return today.isocalendar()[:2] != date.fromisoformat(tomorrow).isocalendar()[:2]
+
+
+def trial_summary(calls):
+    new, carried = {}, 0
+    for call in calls:
+        if call["action"] != BUY:
+            continue
+        if call.get("overlap_of"):
+            carried += 1
+        else:
+            new.setdefault(call["name"], []).append(str(call["term"]))
+    if not new and not carried:
+        return ""
+    names = [f"{name} {'/'.join(terms)}日" for name, terms in new.items()]
+    line = "新增模拟试买 " + "、".join(names[:3]) if new else "无新增模拟试买"
+    if len(names) > 3:
+        line += f"等{len(names)}只"
+    if carried:
+        line += f" · {carried}项延续信号不加仓"
+    return line
+
+
 def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, asof,
             fetch=fetch_day, replay=False, screening=None):
     bars, facts, notices, market = data
@@ -475,9 +504,10 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
             continue
         picks.append(dict(p, **snapshot(row)))
     codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
-    calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous)
+    ongoing = {}
+    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts, ongoing=ongoing)
+    calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
     ranges = forecast(day, calendar, codes, analyses, bars, facts)
-    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts)
     assessment["scores"] = evaluate(history, day, calendar, bars) + assessment["scores"]
     tracking = audit_history(history, day, fetch, calendar, bars, facts, notices)
     names = {c: analyses[c].get("name") or c for c in watch}
@@ -504,11 +534,12 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     for t in tracking:
         if t.get("fresh") and (t.get("headline") or {}).get("url") in highlighted:
             t["highlighted"] = True
-    friday = date.fromisoformat(day).weekday() == 4
+    weekly = week_end(day, calendar)
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
                    assessment=assessment, updates=updates, research=list(research.values()),
-                   asof=asof.strftime("%m-%d %H:%M"), friday=friday,
-                   stats=scorecard(tracking) if friday else [])
+                   asof=asof.strftime("%m-%d %H:%M"), trials=trial_summary(calls) if not replay else "",
+                   comparison=assessment["comparison"] if weekly else [],
+                   stats=scorecard(tracking) if weekly else [])
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
