@@ -21,6 +21,7 @@ from src.core.watchlist_advice import (
 from src.core.watchlist_card import build_cards, literal
 from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optional
+from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
 from src.core.watchlist_range import evaluate, forecast
 from src.core.watchlist_tracking import RISK, audit_history, event_lines, original_view, scorecard, stat_line, track_line
@@ -469,6 +470,26 @@ def trial_summary(calls):
     return line
 
 
+def compare_trials(calls, analyses, assessments):
+    """Annotate only new trials. The comparison cannot create or extend a position."""
+    by_code = {}
+    for call in calls:
+        if call["action"] == BUY and not call.get("overlap_of"):
+            by_code.setdefault(call["code"], []).append(call)
+    for code, group in by_code.items():
+        item = assessments[code]
+        terms = "/".join(str(c["term"]) for c in group)
+        status = "保留试买" if item["level"] > 0 else "仅观察"
+        line = f"{code} 信源对照（模拟） · {terms}日{status} · {LABELS[item['level']]}"
+        if item["level"] > 0:
+            line += "，营收和归母净利同比增长"
+        if item["sources"]:
+            line += " · " + "、".join(item["sources"])
+        analyses[code]["plan_lines"].append(line)
+        for call in group:
+            call.update(evidence_line=line, evidence_level=item["level"])
+
+
 def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, asof,
             fetch=fetch_day, replay=False, screening=None):
     bars, facts, notices, market = data
@@ -486,12 +507,15 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                 f"{i * 6},{31-28*(v-min(seq))/spread:.1f}" for i, v in enumerate(seq))
         evidence(analyses.setdefault(c, dict(code=c, name=c, valid=False)), facts.get(c, {}),
                  quotes.get(c, {}), (notices or {}).get(c, []), last.get(c, {}))
-    picks, excluded, screened = [], [], []
+    assessments = {c: assess(day, c, facts.get(c, {})) for c in dict.fromkeys(watch + [p["code"] for p in pool])}
+    picks, excluded, screened, eligible = [], [], [], []
     for p in pool:
         c = p["code"]
         row = analyses[c]
         news = None if notices is None else notices.get(c, [])
         reason = reject(p, row, quotes.get(c, {}), facts.get(c, {}), news)
+        if not reason:
+            eligible.append(p)
         if reason or len(picks) >= 3:
             text = f"{p['name']} · {p['reason']}。{reason or '本期名额已满'}。"
             if reason == MODEL_REJECTION and len(picks) < 3 and c not in watch and not replay:
@@ -507,6 +531,13 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     ongoing = {}
     assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts, ongoing=ongoing)
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
+    trial = {}
+    if any(facts.get(c, {}).get("research_checked") or facts.get(c, {}).get("research") for c in assessments):
+        compare_trials(calls, analyses, assessments)
+        trial = rank_trial(eligible, assessments, len(picks))
+        if trial:
+            trial["mark"] = literal(trial["text"])
+            notes = [*notes, trial["text"]]
     ranges = forecast(day, calendar, codes, analyses, bars, facts)
     assessment["scores"] = evaluate(history, day, calendar, bars) + assessment["scores"]
     tracking = audit_history(history, day, fetch, calendar, bars, facts, notices)
@@ -516,7 +547,7 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                 and "20" not in t["results"] and t.get("dates", {}).get(20, day) >= day):
             names.setdefault(t["code"], t["name"])
     updates, notice_ids = changes(day, history, names, facts, notices)
-    research = {c: facts[c]["research"] for c in dict.fromkeys(codes + list(names))
+    research = {c: facts[c]["research"] for c in dict.fromkeys(codes + list(names) + trial.get("revised", []))
                 if facts.get(c, {}).get("research")}
     announced = {u.get("url") for u in updates}
     for group in research.values():
@@ -535,6 +566,8 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
         if t.get("fresh") and (t.get("headline") or {}).get("url") in highlighted:
             t["highlighted"] = True
     weekly = week_end(day, calendar)
+    if weekly:
+        assessment["comparison"].extend(rank_results(history, day, calendar, timely))
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
                    assessment=assessment, updates=updates, research=list(research.values()),
                    asof=asof.strftime("%m-%d %H:%M"), trials=trial_summary(calls) if not replay else "",
@@ -545,9 +578,11 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
               "cash_detail", "balance_detail", "challenge", "report")
     observed = set(codes) | set(names) | {r["code"] for r in screened}
+    observed.update(trial.get("revised", []))
     evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}
     gaps = {c for c in names if notices is None or notices.get(c, []) is None}
     history[day] = dict(calls=[] if replay else calls, ranges=[] if replay else ranges,
+                        rank_trial={} if replay else trial, evidence={} if replay else assessments,
                         screened=screened, notice_ids=notice_ids, alerts=assessment["alerts"],
                         notice_checked=sorted(set(names) - gaps), notice_gaps=sorted(gaps),
                         financials={} if replay else evidence_at_issue, research={} if replay else research,
@@ -595,6 +630,9 @@ def main():
     research = optional(collect_sources, codes, facts, day, asof, history, followed)
     if research is None:
         notes.append("本期调研与产业资料未取全，请核对公告原文。")
+    else:
+        for code in codes:
+            facts.setdefault(code, {})["research_checked"] = True
     for code, group in (research or {}).items():
         facts.setdefault(code, {})["research"] = group
     collected = monotonic()

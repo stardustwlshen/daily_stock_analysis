@@ -7,6 +7,7 @@ from statistics import mean, median
 from exchange_calendars.errors import RequestedSessionOutOfBounds
 
 from src.core.watchlist_data import INDEX, TZ, daily, number, optional
+from src.core.watchlist_evidence import trial_results
 from src.core.watchlist_tracking import RISK, paper
 
 TERMS = {5: "短线", 20: "波段", 60: "中线"}
@@ -216,11 +217,16 @@ def bind_delivery(record, receipt):
             r"https://data\.eastmoney\.com/notices/detail/\d{6}/(AN\d+)\.html", value)}
         record["notice_ids"] = sorted(set(record["notice_ids"]) | links)
     lines = {line for text in cards for line in text.splitlines()}
+    trial = record.get("rank_trial")
+    if trial and trial.get("mark") in cards and receipt.get("confirmed_at"):
+        trial["confirmed_at"] = receipt["confirmed_at"]
     for call in record.get("calls", []) + record.get("ranges", []) + record.get("screened", []):
         if call.get("mark") in cards and receipt.get("confirmed_at"):
             call["confirmed_at"] = receipt["confirmed_at"]
             if call.get("check") and call["check"]["line"] in lines:
                 call["check"]["verified"] = True
+            if call.get("evidence_line") in lines and call.get("action") == BUY:
+                call["evidence_confirmed"] = True
 
 
 def timely(call, signal, start):
@@ -604,4 +610,5 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                      " · 只看模型单独拦下的机会，不计入正式建议。汇总只含同日同期限已全部结算的记录。")
     return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
                 missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
-                unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced)))
+                unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced))
+                + list(trial_results(formal, unpriced)))

@@ -266,7 +266,7 @@ def comparison(code, role, fact, rows, day):
     text = f"{period[:4]}年1至{int(period[5:7])}月累计营收同比{revenue:+.1f}%"
     if growth is not None:
         text += f"，归母净利同比{growth:+.1f}%"
-    return dict(kind=f"{role} · {fact['name']}", date=stamp, text=text, url=url,
+    return dict(kind=f"{role} · {fact['name']}", date=stamp, text=text, url=url, peer_revenue_growth=revenue,
                 id=f"{code}/{period}/{stamp}/{text}")
 
 
