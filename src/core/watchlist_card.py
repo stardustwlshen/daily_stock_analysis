@@ -67,6 +67,16 @@ def update_text(item):
     return f"{title}　{text}{suffix}"
 
 
+def source_panel(group):
+    lines = [f"[{v['date'][5:]} {literal(v['kind'])}]({v['url']})　{literal(v['text'])}"
+             for v in group["items"]]
+    if group["check"]:
+        lines.append("**待验证**　" + literal(group["check"]))
+    if group["missing"]:
+        lines.append("本期未取全　" + literal("、".join(group["missing"])))
+    return panel(f"{literal(group['name'])} · 公开资料 {len(group['items'])} 条", lines)
+
+
 def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=None):
     """Keep issues with long watchlists inside Feishu's per-card size limits."""
     edition = edition or {}
@@ -188,6 +198,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                   [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 
         if index == len(chunks) - 1:
+            if edition.get("research"):
+                elements.append(md("**调研与产业跟踪**　按披露日列示。产业链公司仅作行业参照，未确认供销关系。", "notation"))
+                elements.extend(source_panel(g) for g in edition["research"])
             grade = edition.get("assessment") or {}
             reviews = grade.get("changes", [])
             for offset in range(0, len(reviews), 10):
@@ -223,18 +236,23 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                       "body": {"padding": "12px", "vertical_spacing": "8px", "elements": elements}})
     pages = []
     for card in cards:
-        fit_card(card)
+        # Split before shortening. Additional references should not discard existing analysis.
         page = deepcopy(card)
         page["body"]["elements"] = []
-        for elem in card["body"]["elements"]:
+        elements = card["body"]["elements"]
+        for index, elem in enumerate(elements):
             items = page["body"]["elements"]
-            if items and encoded_size(page) + encoded_size(elem) > 26000:
+            size = encoded_size(elem)
+            if elem.get("content", "").startswith("**调研与产业跟踪**"):
+                size += sum(encoded_size(f) for f in elements[index+1:index+1+len(edition["research"])])
+            if items and encoded_size(page) + size > 26000:
                 pages.append(page)
                 page = deepcopy(card)
                 page["body"]["elements"] = []
             page["body"]["elements"].append(elem)
         pages.append(page)
     for i, page in enumerate(pages, 1):
+        fit_card(page)
         pos = f"　{i}/{len(pages)}" if len(pages) > 1 else ""
         page["header"]["subtitle"]["content"] = f"{day}　周{weekday}{pos}"
     return pages

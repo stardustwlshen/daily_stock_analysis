@@ -186,10 +186,15 @@ def test_entrypoint_stages_an_issue_without_sending(tmp_path, monkeypatch):
               (10, 10, 11, 9, 10) for i in range(10)}
     facts = {c: dict(text="报告期已核对", profit_growth=5) for c in (CODE, other)}
     monkeypatch.setattr(daily, "collect", lambda *a: ({CODE: prices, other: prices}, facts, {}, {}))
+    group = dict(code=CODE, name="样本", check="核对验收", missing=[],
+                 items=[dict(kind="特定对象调研", id="sample", date=DAY, fresh=True,
+                             text="交付以验收记录为准。", url="https://www.gov.cn/zhengce/")])
+    monkeypatch.setattr(daily, "collect_sources", lambda *a: {CODE: group})
 
     class Stub:
         def __init__(self, research_briefs, **kwargs):
             assert "报告期已核对" in research_briefs[CODE]
+            assert "交付以验收记录为准" in research_briefs[CODE]
             assert "双低第1名" in research_briefs[other]
 
         def run(self, stock_codes, send_notification):
@@ -200,6 +205,7 @@ def test_entrypoint_stages_an_issue_without_sending(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "StockAnalysisPipeline", Stub)
     daily.main()
     record = json.loads(daily.STATE.read_text())[DAY]
+    assert record["research"][CODE] == group
     assert record["published"] is False and record["picks"][0]["code"] == other
     assert record["picks"][0]["watch"] == "观察回款"
     assert record["baseline"][0]["code"] == other

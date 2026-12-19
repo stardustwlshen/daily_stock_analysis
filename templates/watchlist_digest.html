@@ -30,6 +30,18 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 .history details{border-radius:0;border:none;border-top:1px solid var(--line);margin:0}.history details summary{padding:13px 0}
 .history .inside{padding-top:6px;padding-bottom:6px}.history .inside .inside{padding-left:0;padding-right:0}
 @media(max-width:660px){.reviewcard .row{grid-template-columns:1.1fr 1fr;gap:10px 6px}.reviewcard .row b{font-size:17px}.reviewcard .row small{font-size:12px}.reasoning{font-size:14px}.path{grid-template-columns:1fr;gap:10px}.checkpoints{font-size:13px;gap:6px 10px}.session{font-size:12px}}
+.sources{background:white;padding:16px 18px;border:1px solid var(--line);border-radius:14px;margin:14px 0}
+.sources h2{font-size:19px;margin:0}.sources .guide{margin:4px 0 12px;font-size:13px}
+.sources details{margin:0;border:0;box-shadow:none;border-radius:0;border-top:1px solid var(--line)}
+.sources summary{padding:12px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;cursor:pointer}
+.sources summary>b{font-size:16px}.sources summary>small{margin-left:auto;font-size:13px;color:var(--accent)}
+.sources summary>small:after{content:"　＋"}.sources details[open] summary>small:after{content:"　收起"}
+.sources .flag{font-size:12px;background:#f8edd5;color:#764d15;border-radius:5px;padding:1px 6px}
+.sources .trace{border-left:2px solid #b4d5ca;padding-left:12px;margin:0 0 15px;overflow-wrap:anywhere}
+.sources .trace>a{font-weight:600;font-size:14px;color:var(--accent)}.sources .trace time{color:#546f71;font-size:12px;margin-right:9px}
+.sources .trace p{margin:4px 0 0;font-size:14px}
+.sources .recheck{background:#edf5f2;color:#174940;padding:10px 13px;border-radius:8px;font-size:14px;margin:12px 0}
+@media(max-width:480px){.sources{padding:14px}.sources .trace time{display:block}.sources .trace{padding-left:10px}}
 </style></head>
 <body><main>
 {% macro ret(v) %}{% if v is number %}<span class="{{ 'up' if v>0 else 'down' if v<0 }}">{{ '%+.2f%%'|format(v) }}</span>{% else %}待核{% endif %}{% endmacro %}
@@ -103,6 +115,16 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if edition.updates|length > 2 %}<details><summary>其他变化 · {{ edition.updates|length - 2 }} 项 ＋</summary>
 {% for u in edition.updates[2:] %}{{ update(u) }}{% endfor %}</details>{% endif %}
 </section>{% endif %}
+{% if edition.research %}<section class="sources" id="sources"><h2>调研与产业跟踪</h2>
+<p class="guide">日期为披露日。交流记录反映公司当时的表述，产业链公司仅作行业参照，未确认供销关系。</p>
+{% for group in edition.research %}<details id="research-{{ group.code }}"{% if edition.replay and loop.index <= 2 %} open{% endif %}>
+<summary><b>{{ group.name }}</b>{% if group['items']|selectattr('fresh')|list %}<span class="flag">近期新增</span>{% endif %}
+<small>{{ group['items']|length }} 条资料</small></summary>
+{% for v in group['items'] %}<article class="trace"><time>{{ v.date }}</time><a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">{{ v.kind }} ↗</a>
+<p>{{ v.text }}</p></article>{% endfor %}
+{% if group.check %}<p class="recheck"><b>待验证　</b>{{ group.check }}</p>{% endif %}
+{% if group.missing %}<p class="guide">本期未取全　{{ group.missing|join('、') }}</p>{% endif %}
+</details>{% endfor %}</section>{% endif %}
 {% if grade and grade.changes %}<details class="history" open><summary><b>建议到期与补录 · {{ grade.changes|length }} 笔</b></summary><div class="inside">{% for change in grade.changes %}<p class="line">{{ change }}</p>{% endfor %}</div></details>{% endif %}
 {% for t in edition.featured %}{{ review(t) }}{% endfor %}
 {% if grade %}<details class="history"><summary><b>建议成绩 · 已评 {{ grade.count }} 笔 · 跟踪 {{ grade.waiting }} 笔{% if grade.missing %} · 待补 {{ grade.missing }} 笔{% endif %} ＋</b></summary>
