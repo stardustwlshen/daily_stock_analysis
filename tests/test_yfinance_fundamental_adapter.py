@@ -94,16 +94,18 @@ class TestYfinanceFundamentalAdapter(unittest.TestCase):
             }
         )
         dividends = pd.Series(
-            [0.26, 0.26, 0.26, 0.27],
+            [0.25, 0.26, 0.26, 0.26, 0.27],
             index=pd.DatetimeIndex(
-                ["2025-08-11", "2025-11-10", "2026-02-09", "2026-05-11"],
+                ["2025-05-12", "2025-08-11", "2025-11-10", "2026-02-09", "2026-05-11"],
                 tz="America/New_York",
             ),
             name="Dividends",
         )
         ticker = _build_mock_ticker(info, income_df_with_yoy, cashflow_df, dividends)
 
-        with patch("yfinance.Ticker", return_value=ticker):
+        # Freeze the rolling window for the dated fixture. The oldest event is outside it.
+        as_of = pd.Timestamp("2026-05-15", tz=dividends.index.tz)
+        with patch("yfinance.Ticker", return_value=ticker), patch.object(pd.Timestamp, "now", return_value=as_of):
             bundle = YfinanceFundamentalAdapter().get_fundamental_bundle("AAPL")
 
         self.assertEqual(bundle["status"], "partial")
@@ -120,6 +122,7 @@ class TestYfinanceFundamentalAdapter(unittest.TestCase):
         self.assertEqual(fr["currency"], "USD")
 
         div = bundle["earnings"]["dividend"]
+        self.assertEqual(len(div["events"]), 5)
         self.assertEqual(div["ttm_event_count"], 4)
         self.assertAlmostEqual(div["ttm_cash_dividend_per_share"], 1.05, places=2)
         # Yield is recomputed: ttm_cash (1.05) / currentPrice (210) * 100 = 0.5%.

@@ -1,8 +1,11 @@
 A 股收盘观察｜{{ day }}
+{% if edition.updates %}本期变化
+{% for u in edition.updates %}{{ u.title }}　{{ u.text }}{% if u.question %}　{{ u.question }}{% endif %}{% if u.url %}　{{ u.url }}{% endif %}
+{% endfor %}{% endif %}
 {% if edition.featured %}往期跟踪｜次日开盘起算，超额相对沪深 300
 {% for t in edition.featured %}{{ t.line }}
 {% if t.nodes %}{{ t.nodes }}{% endif %}
-{% if t.fresh %}{{ t.headline.title }}　{{ t.headline.url }}
+{% if t.fresh and not t.highlighted %}{{ t.headline.title }}　{{ t.headline.url }}
 {% endif %}{% endfor %}{% else %}{{ edition.headline }}{% endif %}
 {% if edition.replay %}历史样报与公开规则榜复盘，不计入群发成绩。{% endif %}
 {{ watch|length }} 只自选 · {{ picks|length }} 只新候选

@@ -58,6 +58,15 @@ def price(value):
     return f"{value:.2f} 元" if value is not None else "收盘价待补"
 
 
+def update_text(item):
+    title = literal(item["title"])
+    text = literal(item["text"])
+    if item.get("url"):
+        text = f"[{text}]({item['url']})"
+    suffix = "\n" + literal(item["question"]) if item.get("question") else ""
+    return f"{title}　{text}{suffix}"
+
+
 def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=None):
     """Keep issues with long watchlists inside Feishu's per-card size limits."""
     edition = edition or {}
@@ -74,6 +83,10 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                 focus.append(md("**建议到期**　" + literal(grade["changes"][0].split("｜")[0])))
             if edition.get("replay"):
                 focus.append(md("历史样报复盘 · 不计入群发成绩", "notation"))
+            updates = edition.get("updates", [])
+            if updates:
+                focus.append(md("**本期变化**", "heading-3"))
+                focus.extend(md(update_text(item)) for item in updates[:2])
             if featured:
                 focus.append(md(f"**往期跟踪**　{edition['count_tracking']} 只 · 次日开盘起", "heading-3"))
                 for t in featured:
@@ -86,7 +99,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                     focus.append(md(f"**{literal(t['name'])}**　{literal(label)}　{gain}"))
                     text = f"{t['signal'][5:]}　{t['original']} · T+{t['age']}　{t.get('why', '')}"
                     focus.append(md(literal(text), "notation"))
-                    if t.get("fresh"):
+                    if t.get("turn") or t.get("next_check"):
+                        focus.append(md(literal(" · ".join(filter(None, [t.get("turn"), t.get("next_check")])))))
+                    if t.get("fresh") and not t.get("highlighted"):
                         a = t["headline"]
                         focus.append(md(f"[{literal(a['title'][:58])}]({a['url']})"))
                     detail = [t.get("nodes"), t.get("thesis"), t.get("watch")]
@@ -139,6 +154,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                 "tag": "column", "width": "weighted", "weight": 1, "background_style": "indigo-50",
                 "padding": "12px", "vertical_spacing": "8px", "elements": focus,
             }]})
+            for offset in range(2, len(updates), 10):
+                batch = updates[offset:offset+10]
+                elements.append(panel(f"其他变化 · {len(batch)} 项", [update_text(u) for u in batch]))
 
         elements.append(md(f"**自选跟踪**　{len(watch)} 只　<font color='grey'>点股票名看分析</font>", "heading-3"))
         if not chunk:

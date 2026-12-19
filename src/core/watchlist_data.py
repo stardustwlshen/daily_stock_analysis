@@ -255,7 +255,7 @@ def statement(kind, codes):
                sortTypes="-1", pageSize=45)["result"]["data"]
 
 
-def collect(codes, tracked, day, asof):
+def collect(codes, tracked, day, asof, financial_only=()):
     keys = sorted(set(codes) | set(INDICES))
     with ThreadPoolExecutor(max_workers=6) as pool:
         filings = pool.submit(optional, report_index, codes, day, default=[])
@@ -267,9 +267,13 @@ def collect(codes, tracked, day, asof):
             batch = codes[i:i+6]
             statements.append((batch, {k: pool.submit(optional, statement, k, batch, default=[]) for k in TABLES}))
         old = sorted(set(tracked) - set(codes))
+        # Beyond the 20-day ranking window only the new financial statement is needed.
+        extra = sorted(set(financial_only) - set(old) - set(codes))
         historical = {c: pool.submit(optional, daily, c, day, default={}) for c in old if c not in quotes}
         batches = [old[i:i+6] for i in range(0, len(old), 6)]
         reports = [pool.submit(optional, tracked_facts, group, day, default={}) for group in batches]
+        reports.extend(pool.submit(optional, tracked_facts, extra[i:i+6], day, default={})
+                       for i in range(0, len(extra), 6))
         updates = [pool.submit(optional, announcements, group, asof - timedelta(days=7), asof)
                    for group in batches]
         bars = {c: job.result() for c, job in quotes.items()}

@@ -15,6 +15,12 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 .reviewcard .row .tone[data-kind="观察"]{color:#146454;background:#e8f3ec}
 .reasoning{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;display:flex;gap:9px;justify-content:space-between;align-items:baseline}
 .reasoning small{white-space:nowrap}.plot{width:100%;height:54px;display:block}
+.changebox{background:white;border:1px solid var(--line);border-radius:14px;margin:15px 0;padding:15px 18px}
+.changebox article{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;overflow-wrap:anywhere}
+.changebox article b{display:block;font-size:13px;color:#456860;margin-bottom:4px}.changebox .ask{font-size:14px;color:#3b5f5a;margin-top:4px}
+.changebox details{margin:8px 0 0;border:0}.changebox summary{padding:5px 0;color:var(--accent)}
+.turn{margin-top:10px;padding:6px 10px;border-radius:6px;background:#faf2df;color:#754e20;font-size:14px}
+.nextcheck{color:#145949;font-size:14px;margin-top:6px}
 .checkpoints{font-size:14px;display:flex;gap:6px 16px;flex-wrap:wrap;margin-top:9px}
 .checkpoints span{white-space:nowrap}.checkpoints em{font-style:normal;color:var(--muted);margin-right:5px}
 .path{display:grid;grid-template-columns:1.25fr 1fr;gap:20px;align-items:center;padding:14px 0 8px}
@@ -67,7 +73,9 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if not mini %}<div class="checkpoints">{% for h in ['1','3','5','10','20'] %}{% if t.results and t.results.get(h) %}<span><em>T+{{ h }}</em>{{ ret(t.results[h].return_pct) }}</span>{% endif %}{% endfor %}</div>{% endif %}
 {% if t.missing %}<div class="sub">{% for h in t.missing %}T+{{ h }} {% endfor %}待补</div>{% endif %}
 {% if t.published is none and not edition.replay %}<div class="sub">旧档回执未关联</div>{% endif %}
+{% if t.turn %}<div class="turn">{{ t.turn }}</div>{% endif %}
 <div class="reasoning"><span>{{ t.why or t.check or ('跟踪中' if t.due else '待日历更新') }}</span><small>查看详情 ＋</small></div>
+{% if t.next_check %}<div class="nextcheck"><b>下一步　</b>{{ t.next_check }}</div>{% endif %}
 </summary><div class="inside">
 {% if t.reason or t.strategy %}<div class="pair"><b>原入选依据</b><div>{{ t.reason or labels.get(t.strategy,'') }}</div></div>{% endif %}
 {% if t.thesis %}<div class="pair"><b>当时判断</b><div>{{ t.thesis }}</div></div>{% endif %}
@@ -88,6 +96,13 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% else %}<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth }}</div>{% endif %}</header>
 {% if edition.replay %}<div class="notice">历史样报与公开榜单分列，均不计入正式群报业绩。持有、观望等是当时的意见，今日强度按收盘资料复核。</div>{% endif %}
 {% set grade = edition.assessment %}
+{% macro update(u) %}<article><b>{{ u.title }}</b>{% if u.url %}<a href="{{ u.url }}">{{ u.text }}</a>{% else %}{{ u.text }}{% endif %}
+{% if u.question %}<p class="ask">{{ u.question }}</p>{% endif %}</article>{% endmacro %}
+{% if edition.updates %}<section class="changebox"><h2>本期变化</h2>
+{% for u in edition.updates[:2] %}{{ update(u) }}{% endfor %}
+{% if edition.updates|length > 2 %}<details><summary>其他变化 · {{ edition.updates|length - 2 }} 项 ＋</summary>
+{% for u in edition.updates[2:] %}{{ update(u) }}{% endfor %}</details>{% endif %}
+</section>{% endif %}
 {% if grade and grade.changes %}<details class="history" open><summary><b>建议到期与补录 · {{ grade.changes|length }} 笔</b></summary><div class="inside">{% for change in grade.changes %}<p class="line">{{ change }}</p>{% endfor %}</div></details>{% endif %}
 {% for t in edition.featured %}{{ review(t) }}{% endfor %}
 {% if grade %}<details class="history"><summary><b>建议成绩 · 已评 {{ grade.count }} 笔 · 跟踪 {{ grade.waiting }} 笔{% if grade.missing %} · 待补 {{ grade.missing }} 笔{% endif %} ＋</b></summary>

@@ -58,7 +58,7 @@ def views(day, row, quote, fact, news):
         weak = "年内累计经营现金流未转正" if cash <= 0 else "归母净利润下降"
         swing = AVOID, f"低于二十日均价 {slow:.2f} 元，{weak}"
     elif price > slow and fast > slow and growth > 0 and cash > 0:
-        swing = BUY, f"五日均价高于二十日均价，跌破 {slow:.2f} 元复查"
+        swing = BUY, f"五日均价高于二十日均价，收盘跌破本期二十日均价 {slow:.2f} 元复查"
     elif cash <= 0 or growth <= 0:
         swing = WAIT, "等年内累计经营现金流转正" if cash <= 0 else "等盈利恢复增长"
     else:
@@ -147,11 +147,20 @@ def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=Non
         lines = []
         for h, (action, reason) in decisions.items():
             stamp = due.get(h)
-            when = " · " + stamp[5:] if stamp else ""
+            when = " · " + stamp[5:] if stamp else " · 到期日待核"
             before = old.get((c, h))
             direction = f"{before} → {action}" if before and action != before else action
             lines.append(f"{TERMS[h]} {h}日{when} · {direction}　{reason}")
             if action != NONE:
+                if action == BUY:
+                    check = {"line": lines[-1]}
+                    if h == 60:
+                        check["period"] = fact["period"]
+                    else:
+                        # Compare against the actual price printed in the issue, rounded to a cent.
+                        level = q["low"] if h == 5 else q["ma20"]
+                        check["level"] = float(f"{level:.2f}")
+                    tags[h]["check"] = check
                 proposals.append(dict(code=c, name=row["name"], term=h, action=action, why=reason,
                                       price=q.get("price"), risk=row.get("risk"), watch=row.get("watch"),
                                       cost=COST, version=VERSION, mark=mark, due=stamp, **tags[h]))
@@ -176,9 +185,17 @@ def bind_delivery(record, receipt):
             yield item
 
     cards = set(strings(receipt.get("cards", [])))
+    # The last pre-send scan can add linked notices after the draft has been saved.
+    if "notice_ids" in record and receipt.get("confirmed_at"):
+        links = {m for value in cards for m in re.findall(
+            r"https://data\.eastmoney\.com/notices/detail/\d{6}/(AN\d+)\.html", value)}
+        record["notice_ids"] = sorted(set(record["notice_ids"]) | links)
+    lines = {line for text in cards for line in text.splitlines()}
     for call in record.get("calls", []) + record.get("ranges", []) + record.get("screened", []):
         if call.get("mark") in cards and receipt.get("confirmed_at"):
             call["confirmed_at"] = receipt["confirmed_at"]
+            if call.get("check") and call["check"]["line"] in lines:
+                call["check"]["verified"] = True
 
 
 def timely(call, signal, start):
@@ -191,6 +208,29 @@ def timely(call, signal, start):
                 < datetime.combine(date.fromisoformat(start), time(9, 15), TZ))
     except (ValueError, TypeError, KeyError):
         return False
+
+
+def exit_comparison(call, bars, sessions):
+    """Fixed trial at the next open after a close breach. Leave the published horizon intact."""
+    check = call.get("check") or {}
+    first = check.get("first")
+    if (call.get("action") != BUY or call.get("term") not in (5, 20)
+            or not check.get("verified") or first not in sessions[:-1]):
+        return {}
+    next_day = sessions[sessions.index(first)+1]
+    op, _, high, low = bars[next_day][:4]
+    if high == low or not check.get("signal_close") or not check.get("first_close"):
+        return {}
+    # Tencent cash-dividend adjustments can shift both closes by a constant amount.
+    signal_bar = bars.get(check["signal"])
+    if not signal_bar:
+        return {}
+    original_shift = check["signal_close"] - signal_bar[1]
+    breach_shift = check["first_close"] - bars[first][1]
+    if abs(original_shift - breach_shift) > .001:
+        return {}
+    spread = 100 * (op - bars[sessions[-1]][1]) / bars[sessions[0]][0]
+    return dict(exit_gap=spread, exit_day=next_day)
 
 
 def settled_result(call, bars, index, sessions):
@@ -216,7 +256,7 @@ def settled_result(call, bars, index, sessions):
         verdict = "错过机会" if win else ("避开下跌" if gross < 0 else "未同时盈利并跑赢")
     return dict(gross=gross, net=net, alpha=excess, benchmark=prices["benchmark"], win=win,
                 verdict=verdict, drawdown=prices["drawdown"], start=sessions[0], end=sessions[-1],
-                open=prices["entry_open"], close=prices["exit_close"])
+                open=prices["entry_open"], close=prices["exit_close"], **exit_comparison(call, bars, sessions))
 
 
 def event(signal, call):
@@ -229,6 +269,11 @@ def event(signal, call):
         outcome += f" · {tag}的试买"
         if call["action"] != BUY:
             outcome += f"若执行，净{r['net']:+.2f}%，超额{r['alpha']:+.2f}个百分点"
+    check = call.get("check") or {}
+    if check.get("first"):
+        outcome += f" · {check['first'][5:]} 触发原复查条件"
+    if "exit_gap" in r:
+        outcome += f" · 假设{r['exit_day'][5:]}开盘退出，相对持有到期{r['exit_gap']:+.2f}个百分点"
     return (f"{signal[5:]}建议 · {call['name']} · {call['term']}日{call['action']} · {r['verdict']} · "
             f"{r['start'][5:]} 至 {r['end'][5:]} "
             f"{outcome} · 最大回撤{r['drawdown']:.2f}%｜原依据 {call['why']}")
@@ -310,6 +355,11 @@ def summarize(records, incomplete=()):
             else:
                 detail = f"错过盈利且跑赢的机会{sum(r['win'] for r in rs)}/{n} · 躲过下跌{sum(r['gross'] < 0 for r in rs)}次"
             lines.append(f"{tag} · {detail}" + (" · 样本少" if dates < 10 else ""))
+        gaps = [c["result"]["exit_gap"] for s, c in records if c["term"] == term
+                and "exit_gap" in c["result"] and (s, term) not in incomplete]
+        if gaps:
+            lines.append(f"{title}复查价对照 · 首次收盘跌破后次日开盘退出，优于持有到期{sum(x > 1e-9 for x in gaps)}/{len(gaps)}笔"
+                         f" · 平均差{mean(gaps):+.2f}个百分点" + (" · 样本少" if len(gaps) < 10 else ""))
     lines.extend(comparison_scores(records, incomplete))
     return lines
 
@@ -318,13 +368,61 @@ def adjusted(code, end):
     return daily(code, end, adjusted=True)
 
 
-def review_calls(history, day, calendar, index, fetch=adjusted):
+def review_condition(call, signal, day, calendar, start, bars, fact):
+    """Monitor a published condition without changing the call or assuming an early exit."""
+    check = call["check"]
+    end = min(day, call.get("due") or day)
+    tag = f"{call['name']} · {signal[5:]} {TERMS[call['term']]}试买"
+    if call["term"] == 60:
+        period = fact.get("period")
+        if not period or period <= check["period"] or not period <= (fact.get("notice") or "") <= end:
+            return None
+        growth, cash = number(fact.get("profit_growth")), number(fact.get("cash"))
+        alerts = []
+        if growth is not None and growth < 0:
+            alerts.append(f"归母净利同比{growth:+.1f}%")
+        if cash is not None and cash < 0:
+            alerts.append(f"每股经营现金流{cash:.2f}元")
+        if not alerts or check.get("reviewed_period") == period:
+            return None
+        check["reviewed_period"] = period
+        check.setdefault("first", fact["notice"])
+        return f"{tag} · {period} 财报触发复查 · " + "，".join(alerts)
+
+    if fact.get("price_conflict") or not bars or start > end:
+        return None
+    level = check["level"]
+    changes = []
+    for stamp in calendar.sessions_in_range(start, end):
+        d = stamp.date().isoformat()
+        if d <= check.get("through", ""):
+            continue
+        bar = bars.get(d)
+        # Do not call a later crossing the first one across missing observations.
+        if not bar or len(bar) < 4 or (number(bar[1]) or 0) <= 0 or (d == start and bar[2] == bar[3]):
+            break
+        below = bar[1] < level
+        if below != check.get("below", False):
+            if "first" not in check:
+                check.update(first=d, first_close=bar[1], signal=signal, signal_close=call["price"])
+            change = "首次跌破" if d == check["first"] else "再次跌破" if below else "收复"
+            changes.append(f"{d[5:]} 收盘{bar[1]:.2f}元{change}")
+        check.update(through=d, below=below)
+    if changes:
+        summary = "，".join(changes if len(changes) <= 2 else [changes[0], changes[-1]])
+        return f"{tag} · 原复查价{level:.2f}元 · {summary}"
+    return None
+
+
+def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, facts=None):
     """Only a new or changed direction starts a new episode before its original expiry."""
     active, due, records, events = {}, [], [], []
     waiting = 0
     screened_waiting = 0
     screened_events = []
     checkpoints = []
+    alerts = []
+    unchecked = set()
     for signal, record in sorted(history.items()):
         if signal >= day or record.get("published") is not True:
             continue
@@ -349,6 +447,20 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
             active[key] = c
             if not c.get("due"):
                 c["due"] = limits.get(c["term"])
+            if (c["action"] == BUY and not c.get("result") and not c.get("screened")
+                    and (c.get("check") or {}).get("verified") and (not c["due"] or day <= c["due"])):
+                code = c["code"]
+                line = review_condition(c, signal, day, calendar, limits[1], (bars or {}).get(code, {}),
+                                        (facts or {}).get(code, {}))
+                if line:
+                    alerts.append(line)
+                fact = (facts or {}).get(code, {})
+                if c["term"] == 60:
+                    if (not fact.get("period") or not fact.get("notice")
+                            or any(number(fact.get(k)) is None for k in ("profit_growth", "cash"))):
+                        unchecked.add(c["name"] + "财报")
+                elif c["check"].get("through") != day:
+                    unchecked.add(c["name"] + "收盘价")
             if not c["due"] or c["due"] > day:
                 if c.get("screened"):
                     screened_waiting += 1
@@ -406,4 +518,5 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
         audit.insert(0, f"未入选对照 · 已评{len(screened)}笔 · 跟踪{screened_waiting}笔 · 待补{len(gaps)}笔"
                      " · 只看模型单独拦下的机会，不计入正式建议。汇总只含同日同期限已全部结算的记录。")
     return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
-                missing=len(missing), guide=GUIDE, count=len(formal), screened=audit)
+                missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
+                unchecked=sorted(unchecked))

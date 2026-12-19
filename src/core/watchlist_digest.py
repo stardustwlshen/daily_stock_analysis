@@ -15,8 +15,11 @@ from uuid import uuid4
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from src.core.watchlist_advice import MODEL_REJECTION, model_caution, propose, review_calls, screened_out
+from src.core.watchlist_advice import (
+    BUY, MODEL_REJECTION, VERSION, deadlines, model_caution, propose, review_calls, screened_out, timely,
+)
 from src.core.watchlist_card import build_cards, literal
+from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number
 from src.core.watchlist_range import evaluate, forecast
 from src.core.watchlist_tracking import RISK, audit_history, event_lines, original_view, scorecard, stat_line, track_line
@@ -240,7 +243,8 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking, *,
 
     def priority(r):
         return (r.get("published") is True, r.get("level") == "风险待核", bool(r.get("revised")),
-                bool(r.get("fresh")), bool(r.get("new")), abs((r.get("current") or {}).get("excess_return_pct", 0)))
+                bool(r.get("new_turn")), bool(r.get("fresh")), bool(r.get("new")),
+                abs((r.get("current") or {}).get("excess_return_pct", 0)))
 
     # Preserve independent entry dates. Show only the latest active entry per code on the cover.
     main = {}
@@ -303,6 +307,27 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking, *,
 def prior(history, day):
     return next((v for k, v in sorted(history.items(), reverse=True)
                  if k < day and v.get("published") is not False), {})
+
+
+def followup_codes(history, day, calendar):
+    """Keep verified buy conditions in scope after the watchlist or ranking changes."""
+    prices, statements = set(), set()
+    for signal, record in history.items():
+        if signal >= day or record.get("published") is not True:
+            continue
+        limits = None
+        for call in record.get("calls", []):
+            if (call.get("version") != VERSION or call.get("action") != BUY
+                    or not (call.get("check") or {}).get("verified") or call.get("repeat") or call.get("result")
+                    or (call.get("due") and call["due"] < day)):
+                continue
+            if limits is None:
+                limits = deadlines(calendar, signal)
+            if 1 not in limits or not timely(call, signal, limits[1]) or limits.get(call["term"], day) < day:
+                continue
+            target = statements if call["term"] == 60 else prices
+            target.add(call["code"])
+    return prices, statements
 
 
 def inputs(day, watch, history, calendar, fetch=fetch_day):
@@ -448,22 +473,39 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous)
     ranges = forecast(day, calendar, codes, analyses, bars, facts)
-    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}))
+    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts)
     assessment["scores"] = evaluate(history, day, calendar, bars) + assessment["scores"]
     tracking = audit_history(history, day, fetch, calendar, bars, facts, notices)
+    names = {c: analyses[c].get("name") or c for c in watch}
+    for t in tracking:
+        if (not t["baseline"] and (t.get("published") is True or (replay and t.get("sample")))
+                and "20" not in t["results"] and t.get("dates", {}).get(20, day) >= day):
+            names.setdefault(t["code"], t["name"])
+    updates, notice_ids = changes(day, history, names, facts, notices)
+    updates.extend(dict(rank=0, title="原条件复查", text=line) for line in assessment["alerts"])
+    updates.extend(dict(rank=1, **item) for item in pending_alerts(day, history))
+    if assessment["unchecked"]:
+        updates.append(dict(rank=1, title="原条件待核", text="、".join(assessment["unchecked"])))
+    updates.sort(key=lambda item: item["rank"])
+    highlighted = {u["url"] for u in updates if u.get("url")}
+    for t in tracking:
+        if t.get("fresh") and (t.get("headline") or {}).get("url") in highlighted:
+            t["highlighted"] = True
     friday = date.fromisoformat(day).weekday() == 4
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
-                   assessment=assessment,
+                   assessment=assessment, updates=updates,
                    asof=asof.strftime("%m-%d %H:%M"), friday=friday,
                    stats=scorecard(tracking) if friday else [])
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
               "cash_detail", "balance_detail", "challenge", "report")
-    observed = set(codes) | {r["code"] for r in screened}
+    observed = set(codes) | set(names) | {r["code"] for r in screened}
     evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}
+    gaps = {c for c in names if notices is None or notices.get(c, []) is None}
     history[day] = dict(calls=[] if replay else calls, ranges=[] if replay else ranges,
-                        screened=screened,
+                        screened=screened, notice_ids=notice_ids, alerts=assessment["alerts"],
+                        notice_checked=sorted(set(names) - gaps), notice_gaps=sorted(gaps),
                         financials={} if replay else evidence_at_issue,
                         sectors=screening.get("sectors", {}),
                         picks=picks, due=tracking_due(calendar, day),
@@ -494,11 +536,12 @@ def main():
     cutoff = (date.fromisoformat(day) - timedelta(days=180)).isoformat()
     history = {k: v for k, v in history.items() if cutoff <= k < day}
     pool, hits, notes, active, screening = inputs(day, watch, history, calendar)
+    price_checks, statement_checks = followup_codes(history, day, calendar)
     codes = watch + [p["code"] for p in pool]
     asof = datetime.now(TZ)
     with ThreadPoolExecutor(max_workers=1) as enrichment:
         profiles = enrichment.submit(fill_business_profiles, pool)
-        data = collect(codes, active, day, asof)
+        data = collect(codes, active | price_checks, day, asof, statement_checks)
         profiles.result()
     collected = monotonic()
     bars, facts, notices, _ = data

@@ -171,6 +171,8 @@ def priority(row, quote, fact, news):
     cash = number(fact.get("cash"))
     if growth is not None and growth <= -50:
         return "谨慎", f"归母净利同比{growth:+.1f}%"
+    if fact.get("price_conflict"):
+        return "待核", "两处行情不一致"
     cur = row.get("current")
     if not cur or not quote.get("ma5"):
         return "待核", "尚缺完整行情或基准"
@@ -194,6 +196,60 @@ def priority(row, quote, fact, news):
     return "观察", "跟踪不足三个交易日" if row["age"] < 3 else "盈利或相对走势尚未同时确认"
 
 
+def next_check(row, quote, fact, news, level):
+    """Give one check that can be falsified. Do not replace the original model's watch text."""
+    if level == "风险待核":
+        return "核对公告原文及对经营的影响"
+    if fact.get("price_conflict"):
+        return "先核对当日开收盘价"
+    if not row.get("current") or not quote.get("ma5"):
+        return "补齐个股和沪深300同期行情"
+    floor = row.get("floor")
+    if floor and quote["price"] < floor:
+        return f"看收盘能否回到原五日低点 {floor:.2f} 元以上"
+    if news is None:
+        return "补查最近公告"
+    growth, cash = number(fact.get("profit_growth")), number(fact.get("cash"))
+    if growth is None or cash is None:
+        return "补核归母净利同比和经营现金流"
+    if growth < 0:
+        return "下期财报看归母净利同比降幅能否收窄"
+    if cash <= 0:
+        return "下期财报看累计经营现金流能否转正"
+    if quote["price"] < quote["ma5"]:
+        return f"看收盘能否收复本期五日均价 {quote['ma5']:.2f} 元"
+    if row["current"]["excess_return_pct"] <= 0:
+        return "看自跟踪以来的累计收益能否跑赢沪深300"
+    if row["current"]["return_pct"] <= 0:
+        return "看收盘能否回到起算开盘价以上"
+    if row["age"] < 3:
+        return "第3个交易日再核对盈利和超额表现"
+    return f"留意收盘是否跌破原五日低点 {floor:.2f} 元" if floor else "留意累计超额是否转负"
+
+
+def path_review(series):
+    """Show the most recent crossing of the entry price, or a change in relative leadership."""
+    now = series[-1]
+    peak = max(series, key=lambda p: p["gain"])
+    low = min(series, key=lambda p: p["gain"])
+    if peak["gain"] > 0 and now["gain"] < 0:
+        last = max(i for i, p in enumerate(series) if p["gain"] >= 0)
+        stamp = series[last+1]["day"]
+        return f"{peak['day'][5:]} 一度盈利{peak['gain']:.2f}%，{stamp[5:]} 转亏", stamp == now["day"]
+    if low["gain"] < 0 and now["gain"] > 0:
+        last = max(i for i, p in enumerate(series) if p["gain"] <= 0)
+        stamp = series[last+1]["day"]
+        return f"{low['day'][5:]} 一度亏损{-low['gain']:.2f}%，{stamp[5:]} 转盈", stamp == now["day"]
+    if len(series) > 1:
+        old = series[-2]
+        prev = old["gain"] - old["bench"]
+        latest = now["gain"] - now["bench"]
+        if prev * latest < 0:
+            change = "由领先转为落后" if latest < 0 else "由落后转为领先"
+            return f"相对沪深300{change}，超额从{prev:+.2f}变为{latest:+.2f}个百分点", True
+    return "", False
+
+
 def update_view(row, pick, bars, index, dates, fact, news):
     """Keep one dated assessment per session and a paired price/benchmark series."""
     day = dates[-1]
@@ -202,6 +258,7 @@ def update_view(row, pick, bars, index, dates, fact, news):
     headline = next((a for a in relevant if RISK.search(a["title"])), None)
     headline = headline or next((a for a in relevant if MATERIAL.search(a["title"])), None)
     level, why = priority(row, quote, fact, relevant if news is not None else None)
+    row["next_check"] = next_check(row, quote, fact, news, level)
     log = pick.setdefault("reviews", {})
     before = next((log[d] for d in sorted(log, reverse=True)
                    if d < day and log[d]["level"] != "待核"), None)
@@ -221,6 +278,9 @@ def update_view(row, pick, bars, index, dates, fact, news):
                headline=headline, fresh=fresh, series=series, close=quote.get("price"),
                fact=fact.get("text"), ma5=quote.get("ma5"), reviews=log)
     if series:
+        if (row.get("current") and not fact.get("price_conflict")
+                and abs(row["current"]["return_pct"] - series[-1]["gain"]) < .01):
+            row["turn"], row["new_turn"] = path_review(series)
         peak, worst = 0, 0
         for v in series:
             peak = max(peak, v["gain"])
@@ -305,7 +365,8 @@ def track_line(r, replay=False):
         strength = f"{r['previous']}→{strength}"
     flags = [strength, r.get("why") or r.get("check"), f"{waiting}待补" if waiting else "", "待日历更新" if not r.get("due") else "",
              "旧档回执未关联" if r.get("published") is None and not replay else ""]
-    return " · ".join(filter(None, [f"{r['signal'][5:]} {r['name']} T+{r.get('age', 0)}", original_view(r), value, *flags]))
+    return " · ".join(filter(None, [f"{r['signal'][5:]} {r['name']} T+{r.get('age', 0)}",
+                                    original_view(r), value, *flags, r.get("turn"), r.get("next_check")]))
 
 
 def event_lines(r):
