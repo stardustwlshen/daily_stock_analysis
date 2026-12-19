@@ -1,0 +1,166 @@
+"""Date-bounded public evidence for the mainland watchlist edition only."""
+import logging
+import math
+import re
+from http.client import HTTPException
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from statistics import mean
+from zoneinfo import ZoneInfo
+
+import requests
+
+TZ = ZoneInfo("Asia/Shanghai")
+INDEX = "sh000300"
+INDICES = {"sh000001": "上证指数", "sz399001": "深证成指", "sz399006": "创业板指", INDEX: "沪深300"}
+QUOTES = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+FINANCE = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+NOTICES = "https://np-anotice-stock.eastmoney.com/api/security/ann"
+logger = logging.getLogger(__name__)
+
+
+def number(x):
+    return x if type(x) in (int, float) and math.isfinite(x) else None
+
+
+def optional(fn, *args, default=None):
+    """Fail only this evidence source. Keep identifiers and response bodies out of logs."""
+    try:
+        return fn(*args)
+    except (requests.RequestException, OSError, HTTPException, ValueError, TypeError, KeyError,
+            AttributeError, IndexError, ArithmeticError) as exc:
+        logger.warning("Watchlist source %s unavailable (%s)", fn.__name__, type(exc).__name__)
+        return default
+
+
+def get(url, **params):
+    response = requests.get(url, params=params, timeout=(5, 14))
+    response.raise_for_status()
+    return response.json()
+
+
+def symbol(code):
+    if code in INDICES:
+        return code
+    if not re.fullmatch(r"[036489]\d{5}", code):
+        raise ValueError("Unsupported security")
+    return ("sh" if code.startswith("6") else "bj" if code[0] in "489" else "sz") + code
+
+
+def daily(code, day):
+    key = symbol(code)
+    start = date.fromisoformat(day) - timedelta(days=95)
+    raw = get(QUOTES, param=f"{key},day,{start},{day},85,")["data"][key]["day"]
+    out = {}
+    for row in raw:
+        stamp = date.fromisoformat(row[0]).isoformat()
+        op, close, high, low, vol = map(float, row[1:6])
+        if (stamp <= day and all(map(math.isfinite, [op, close, high, low, vol]))
+                and 0 < low <= min(op, close) <= max(op, close) <= high and vol > 0):
+            out[stamp] = (op, close, high, low, vol)
+    return dict(sorted(out.items()))
+
+
+def financial(code, day):
+    symbol(code)
+    data = get(FINANCE, reportName="RPT_LICO_FN_CPD", columns="ALL", filter=f'(SECURITY_CODE="{code}")',
+               sortColumns="REPORTDATE", sortTypes="-1", pageSize=5)["result"]["data"]
+    for r in data:
+        if r["SECURITY_CODE"] != code or not r.get("NOTICE_DATE"):
+            continue
+        period = r["REPORTDATE"][:10]
+        if not period <= r["NOTICE_DATE"][:10] <= day or (r.get("UPDATE_DATE") or "")[:10] > day:
+            continue
+        fields = []
+        for k, title, fmt, scale in (("TOTAL_OPERATE_INCOME", "营收", ".2f", 1e8),
+                                     ("YSTZ", "同比", "+.1f", 1), ("PARENT_NETPROFIT", "归母净利", ".2f", 1e8),
+                                     ("SJLTZ", "同比", "+.1f", 1), ("WEIGHTAVG_ROE", "加权ROE", ".1f", 1),
+                                     ("XSMLL", "毛利率", ".1f", 1), ("MGJYXJJE", "每股经营现金流", ".2f", 1)):
+            if number(r.get(k)) is not None:
+                unit = "亿元" if scale > 1 else "元" if k == "MGJYXJJE" else "%"
+                if k == "YSTZ":
+                    title = "营收同比"
+                if k == "SJLTZ":
+                    title = "净利同比"
+                fields.append(f"{title}{r[k]/scale:{fmt}}{unit}")
+        return {"period": period, "profit_growth": number(r.get("SJLTZ")), "name": r.get("SECURITY_NAME_ABBR"),
+                "industry": r.get("BOARD_NAME"), "cash": number(r.get("MGJYXJJE")),
+                "text": f"{period[:4]}年1–{int(period[5:7])}月累计 " + "，".join(fields) if fields else ""}
+    return {}
+
+
+def announcements(codes, since, until):
+    """Use actual disclosure time, including next-day notices released in the evening."""
+    wanted = sorted({c for c in codes if re.fullmatch(r"\d{6}", c)})
+    if not wanted:
+        return {}
+    data = get(NOTICES, sr=-1, page_size=100, page_index=1, ann_type="A", stock_list=",".join(wanted),
+               begin_time=since.date().isoformat(), end_time=(until.date() + timedelta(days=7)).isoformat())
+    if data["success"] != 1:
+        raise ValueError("Notice query failed")
+    by_code = {}
+    for item in data["data"]["list"]:
+        art = item["art_code"]
+        if not re.fullmatch(r"AN\d+", art) or not item.get("display_time"):
+            continue
+        ts = datetime.fromisoformat(item["display_time"][:19]).replace(tzinfo=TZ)
+        if not since <= ts <= until:
+            continue
+        for sec in item["codes"]:
+            code = sec["stock_code"]
+            if code in wanted and item.get("title"):
+                by_code.setdefault(code, []).append({
+                    "time": ts.strftime("%m-%d %H:%M"), "id": art, "title": item["title"][:90],
+                    "url": f"https://data.eastmoney.com/notices/detail/{code}/{art}.html"})
+    return by_code
+
+
+def metrics(bars, day):
+    if day not in bars:
+        return {}
+    rows = [bars[d] for d in sorted(bars) if d <= day]
+    close = rows[-1][1]
+    out = {"price": close}
+    if len(rows) >= 2:
+        out["change"] = (close / rows[-2][1] - 1) * 100
+    if len(rows) >= 6:
+        out.update(ma5=mean(r[1] for r in rows[-5:]), high=max(r[2] for r in rows[-5:]),
+                   low=min(r[3] for r in rows[-5:]), ratio=rows[-1][4] / mean(r[4] for r in rows[-6:-1]))
+    if len(rows) >= 20:
+        out["ma20"] = mean(r[1] for r in rows[-20:])
+    return out
+
+
+def market(bars, day):
+    indices = []
+    for k, name in INDICES.items():
+        m = metrics(bars.get(k, {}), day)
+        if "change" in m:
+            indices.append(dict(name=name, price=m["price"], change=m["change"]))
+    overview = {"indices": indices}
+    raw = get("https://push2.eastmoney.com/api/qt/ulist.np/get", secids="1.000001,0.399001,0.399006",
+              fields="f2,f3,f6,f12,f14,f104,f105,f124")
+    rows = {row["f12"]: row for row in raw["data"]["diff"]}
+    parts = [rows["000001"], rows["399001"]]
+    for sym, row in zip(("sh000001", "sz399001"), parts):
+        stamp = datetime.fromtimestamp(row["f124"], TZ)
+        if (stamp.date().isoformat() != day or stamp.hour < 15 or day not in bars.get(sym, {})
+                or abs(row["f2"]/100 - bars[sym][day][1]) > .02):
+            return overview
+    overview.update(up=sum(r["f104"] for r in parts), down=sum(r["f105"] for r in parts),
+                    amount=sum(r["f6"] for r in parts)/1e8)
+    return overview
+
+
+def collect(codes, tracked, day, asof):
+    keys = sorted(set(codes) | set(tracked) | set(INDICES))
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        quotes = {c: pool.submit(optional, daily, c, day, default={}) for c in keys}
+        facts = {c: pool.submit(optional, financial, c, day, default={}) for c in codes}
+        notices = pool.submit(optional, announcements, codes, asof - timedelta(days=7), asof)
+        bars = {c: job.result() for c, job in quotes.items()}
+        overview = optional(market, bars, day)
+        if not overview:
+            overview = {"indices": [dict(name=name, **metrics(bars[k], day)) for k, name in INDICES.items()
+                                    if "change" in metrics(bars[k], day)]}
+        return bars, {c: j.result() for c, j in facts.items()}, notices.result(), overview

@@ -11,7 +11,7 @@ from datetime import datetime, date
 
 import requests
 
-from scripts.watchlist_issue import RECEIPT, TZ, box, latest, paths, seal
+from scripts.watchlist_issue import HISTORY, RECEIPT, TZ, box, latest, paths, seal
 
 API = "https://open.feishu.cn/open-apis"
 GROUP_NAME_DIGEST = "1bf527aefcab6d461840a0f986ce808c4ca698df0361c04e7c737253b7042ad5"
@@ -127,6 +127,30 @@ def check_history():
     print(f"Confirmed {len(ids)} archived Feishu receipt(s) in group history for {day}. No send.")
 
 
+def refresh_notices(cards, day, now):
+    """Check headlines only. No new analysis, extra messages or changes to reviewed corrections."""
+    from src.core.watchlist_card import fit_card, literal, md
+    from src.core.watchlist_data import announcements, optional
+    if not HISTORY.exists():
+        return
+    record = json.loads(HISTORY.read_text(encoding="utf-8")).get(day, {}).get("refresh")
+    if not record or not record.get("codes"):
+        return
+    since = datetime.fromisoformat(record["asof"])
+    releases = optional(announcements, record["codes"], since, now)
+    if releases is None:
+        summary = f"晚间公告核查暂不可用，资料截至{since:%m-%d %H:%M}。"
+    else:
+        news = [a for values in releases.values() for a in values if a["id"] not in record["seen"]]
+        if not news:
+            summary = f"公告复核至 {now:%m-%d %H:%M} · 本次检索未发现新增披露。"
+        else:
+            titles = [f"[{literal(a['title'][:60])}]({a['url']})" for a in news[:3]]
+            summary = f"**晚间新增披露 {len(news)} 条 · 以下未纳入原判断**\n" + "\n".join(titles)
+    cards[0]["body"]["elements"].insert(1, md(summary, "normal" if releases else "notation"))
+    fit_card(cards[0])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-only", action="store_true")
@@ -152,6 +176,8 @@ def main():
         find_receipts(headers, chat, day)
         print(f"Verified Feishu authentication, group, history and {len(cards)} card(s). No send.")
         return
+    if not package:
+        refresh_notices(cards, day, datetime.now(TZ))
     receipts = deliver(day, cards, headers, chat, datetime.now(TZ))
     seal(RECEIPT, day=day, receipts=receipts, cards=cards)
     print(f"Verified {len(receipts)} Feishu receipt(s) for {day}")

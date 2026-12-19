@@ -105,6 +105,7 @@ class StockAnalysisPipeline:
         analysis_skills: Optional[List[str]] = None,
         analysis_phase: str = "auto",
         portfolio_context: Optional[Dict[str, Any]] = None,
+        research_briefs: Optional[Dict[str, str]] = None,
     ):
         """
         初始化调度器
@@ -116,6 +117,7 @@ class StockAnalysisPipeline:
         self.config = config or get_config()
         self.max_workers = max_workers or self.config.max_workers
         self.source_message = source_message
+        self.research_briefs = dict(research_briefs or {})
         self.query_id = query_id
         self.trace_id = trace_id or query_id
         self.query_source = self._resolve_query_source(query_source)
@@ -569,9 +571,10 @@ class StockAnalysisPipeline:
             self._emit_progress(64, f"{stock_name}：正在请求 LLM 生成报告")
             llm_started_at = time.monotonic()
             try:
+                brief = getattr(self, "research_briefs", {}).get(code)
                 result = self.analyzer.analyze(
                     enhanced_context,
-                    news_context=news_context,
+                    news_context="\n\n".join(filter(None, [news_context, brief])) if brief else news_context,
                     progress_callback=self._emit_progress,
                     stream_progress_callback=_on_llm_stream,
                     analysis_context_pack_summary=analysis_context_pack_summary,
@@ -1067,6 +1070,9 @@ class StockAnalysisPipeline:
                 message = f"请分析股票 {code} ({stock_name})，并生成决策仪表盘报告。"
             llm_started_at = time.monotonic()
             try:
+                brief = getattr(self, "research_briefs", {}).get(code)
+                if brief:
+                    message += "\n" + brief
                 agent_result = executor.run(message, context=initial_context)
             except Exception as exc:
                 record_llm_run(

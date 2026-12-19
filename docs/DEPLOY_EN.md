@@ -423,6 +423,14 @@ Restrict the `stock-daily` GitHub environment to the `main` branch. Set `WATCHLI
 
 Optional manual backfill edits use `reviewed_cards`. Encrypt JSON containing `day`, `source` (SHA-256 hex of the original card file) and `cards` (same date and card count) with the archive SecretBox, then Base64 encode it. The encrypted receipt holds the delivery copy separately from the draft. Never submit plaintext in workflow inputs.
 
+#### Screening, evidence and follow-up
+
+- No extra configuration is required. Use up to five entries from each of ten non-degraded AlphaSift A-share rule rankings for the session. Single-list hits must be in the top three. Sort by hit count and summed reciprocal rank. Exclude the watchlist, recent selections from the past five sessions and risk-flagged names. Review up to four names with at most one per known industry. Watchlist hits are shown separately.
+- Public requests include stock codes. Tencent supplies daily prices and Eastmoney supplies financials and notices. The model receives dated evidence and prior watch conditions. Defer candidates on missing or mismatched prices, missing financials or earnings growth, failed notice checks, major risk headlines, a year-on-year parent net income decline of at least 50%, a bearish assessment or incomplete thesis, risk or watch conditions. Keep zero to three names. These are research filters without return optimization.
+- Before delivery, check for new filings and append up to three titles to the existing card. Mark them as outside the original assessment. If the check fails, show the earlier cutoff. Reviewed cards remain unchanged. This check sends no separate messages.
+- Each encrypted history carries a rolling 120 calendar days. T+1 and T+3 use unadjusted prices from the following open to the target close. Missing prices and flat entry or exit bars leave results pending. T+5, T+10 and T+20 use the original ranking's settlement after matching run, security and dates. Excess returns are percentage points versus CSI 300. Paper observations exclude fees and can be affected by corporate actions. The range comparison checks price only. Defer unknown sessions and show late results when available.
+- Friday statistics require a verified receipt and a fully settled cohort with both initial and selected names at the given horizon. Win rate is the share of positive observations. Older unmatched records remain visible without entering the statistics. Each individual archive still expires after 30 days. Back up before a long pause.
+
 ### Modify Watchlist
 
 Method 1: Modify repo Secret `STOCK_LIST`

@@ -102,6 +102,7 @@ def plan(day, mode, *, now=None):
         return "skip"
     box()
     preview = mode == "watchlist-discovery"
+    sent = None
     if not preview:
         sent = latest(RECEIPT)
         if sent and sent["day"] > day:
@@ -123,6 +124,14 @@ def plan(day, mode, *, now=None):
     if issue:
         if issue["day"] > day:
             raise RuntimeError("Refusing to rewind the production history")
+        # A saved draft alone is not evidence of delivery. Legacy rows without
+        # a matching receipt are still visible but excluded from performance.
+        previous = issue["history"].get(issue["day"])
+        if previous is not None and issue["day"] < day and not preview:
+            ids = (sent or {}).get("receipts") or []
+            verified = bool(ids and all(ids) and len(ids) == len(set(ids))
+                            and sent["day"] == issue["day"] and len(sent.get("cards", ids)) == len(ids))
+            previous["published"] = verified
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(issue["history"]), encoding="utf-8")
         if issue["day"] == day and not preview:
