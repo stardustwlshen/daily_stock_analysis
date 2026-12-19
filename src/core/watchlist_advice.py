@@ -1,4 +1,5 @@
 """Freeze public research calls, then evaluate only what was delivered before the auction."""
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time
 from statistics import mean
@@ -49,19 +50,19 @@ def views(day, row, quote, fact, news):
     else:
         short = WAIT, f"等收盘高于 {max(fast, slow):.2f} 元且上涨放量"
     if price < slow and (cash <= 0 or growth < 0):
-        weak = "经营现金流未转正" if cash <= 0 else "归母净利润下降"
+        weak = "年内累计经营现金流未转正" if cash <= 0 else "归母净利润下降"
         swing = AVOID, f"低于二十日均价 {slow:.2f} 元，{weak}"
     elif price > slow and fast > slow and growth > 0 and cash > 0:
         swing = BUY, f"五日均价高于二十日均价，跌破 {slow:.2f} 元复查"
     elif cash <= 0 or growth <= 0:
-        swing = WAIT, "等经营现金流转正" if cash <= 0 else "等盈利恢复增长"
+        swing = WAIT, "等年内累计经营现金流转正" if cash <= 0 else "等盈利恢复增长"
     else:
         swing = WAIT, f"等股价和五日均价均高于 {slow:.2f} 元"
     revenue, eps = number(fact.get("revenue_growth")), number(fact.get("trailing_eps"))
     if cash <= 0 and growth < 0:
-        medium = AVOID, "净利下降且经营现金流未转正"
+        medium = AVOID, "净利下降且年内累计经营现金流未转正"
     elif cash <= 0:
-        medium = WAIT, "等经营现金流转正，核对回款"
+        medium = WAIT, "等年内累计经营现金流转正，核对回款"
     elif revenue is None or eps is None:
         medium = NONE, "营收同比或滚动每股收益缺失"
     elif min(revenue, growth, eps) <= 0:
@@ -93,24 +94,52 @@ def deadlines(calendar, signal):
     return dates
 
 
-def propose(day, calendar, codes, analyses, quotes, facts, notices):
+def comparisons(day, row, quote, fact, news, decisions):
+    """Change one input on the original issue date. Never promote a comparison into a call."""
+    tags = {h: {} for h in TERMS}
+    neutral = dict(row, decision="", score=None, advice="")
+    rules = views(day, neutral, quote, fact, news)
+    # Do not store arbitrary endpoint names or provider strings from model metadata.
+    model = str(row.get("model") or "").lower().split("/")[-1]
+    family = re.match(r"^(gpt|deepseek)(?:-|$)", model)
+    label = {"gpt": "GPT", "deepseek": "DeepSeek"}.get(family[1] if family else "", "其他或未知模型")
+    for h, (action, _) in decisions.items():
+        if action == WAIT and rules[h][0] == BUY:
+            tags[h]["veto_model"] = label
+    ttm = number(fact.get("cash_ttm"))
+    if ttm is not None and decisions[20][0] != NONE:
+        # The swing rule uses only the sign of cash flow.
+        other = views(day, row, quote, dict(fact, cash=ttm), news)[20][0]
+        if (decisions[20][0] == BUY) != (other == BUY):
+            tags[20]["cash_test"] = "新增" if other == BUY else "剔除"
+    return tags
+
+
+def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=None):
     due = deadlines(calendar, day)
+    old = {(c["code"], c["term"]): c["action"] for c in (previous or {}).get("calls", [])
+           if previous.get("published") is True and c.get("version") == VERSION and c.get("confirmed_at")}
     proposals = []
     for c in codes:
         row = analyses[c]
         q = quotes.get(c, {})
-        decisions = views(day, row, q, facts.get(c, {}), notices.get(c, []) if notices is not None else None)
+        fact = facts.get(c, {})
+        news = notices.get(c, []) if notices is not None else None
+        decisions = views(day, row, q, fact, news)
+        tags = comparisons(day, row, q, fact, news, decisions)
         summary = "　".join(f"{TERMS[h]}{action}" for h, (action, _) in decisions.items())
         mark = f"{c}　{summary}"
         lines = []
         for h, (action, reason) in decisions.items():
             stamp = due.get(h)
             when = " · " + stamp[5:] if stamp else ""
-            lines.append(f"{TERMS[h]} {h}日{when} · {action}　{reason}")
+            before = old.get((c, h))
+            direction = f"{before} → {action}" if before and action != before else action
+            lines.append(f"{TERMS[h]} {h}日{when} · {direction}　{reason}")
             if action != NONE:
                 proposals.append(dict(code=c, name=row["name"], term=h, action=action, why=reason,
                                       price=q.get("price"), risk=row.get("risk"), watch=row.get("watch"),
-                                      cost=COST, version=VERSION, mark=mark, due=stamp))
+                                      cost=COST, version=VERSION, mark=mark, due=stamp, **tags[h]))
         row.update(plan=summary, plan_mark=mark, plan_lines=lines)
     return proposals
 
@@ -179,6 +208,12 @@ def event(signal, call):
     r = call["result"]
     outcome = (f"净{r['net']:+.2f}%，超额{r['alpha']:+.2f}个百分点" if call["action"] == BUY
                else f"同期股价{r['gross']:+.2f}%")
+    if call.get("veto_model") or call.get("cash_test"):
+        tag = (call["veto_model"] + "单独拦下" if call.get("veto_model")
+               else "按近12个月经营现金流会" + call["cash_test"])
+        outcome += f" · {tag}的试买"
+        if call["action"] != BUY:
+            outcome += f"若执行，净{r['net']:+.2f}%，超额{r['alpha']:+.2f}个百分点"
     return (f"{signal[5:]}建议 · {call['name']} · {call['term']}日{call['action']} · {r['verdict']} · "
             f"{r['start'][5:]} 至 {r['end'][5:]} "
             f"{outcome} · 最大回撤{r['drawdown']:.2f}%｜原依据 {call['why']}")
@@ -199,6 +234,38 @@ def matched_comparison(records, term, incomplete):
                 f"{abs(gap):.2f}个百分点 · 优于观望和回避组{sum(x > 0 for x in spreads)}期"
                 + (" · 样本少" if len(spreads) < 10 else ""))
     return None
+
+
+def comparison_scores(records, incomplete):
+    """Count the return of the hypothetical buy on each differing, fully priced episode."""
+    groups = {}
+    for stamp, call in records:
+        term = call["term"]
+        if (stamp, term) in incomplete:
+            continue
+        if call.get("veto_model"):
+            label = call["veto_model"] + "单独拦下"
+        elif call.get("cash_test"):
+            label = "近12个月经营现金流会" + call["cash_test"]
+        else:
+            continue
+        groups.setdefault((term, label), []).append((stamp, call))
+    for (term, label), pairs in sorted(groups.items()):
+        dates = len({s for s, _ in pairs})
+        calls = [c for _, c in pairs]
+        stocks = {}
+        for c in calls:
+            stocks.setdefault(c["code"], []).append(c["result"]["alpha"])
+        alpha = mean(c["result"]["alpha"] for c in calls)
+        line = (f"对照 · {label}的{term}日试买 · {dates}期{len(stocks)}股{len(calls)}笔"
+                f" · 若买入，净亏{sum(c['result']['net'] < -1e-9 for c in calls)}笔"
+                f"、盈利且跑赢{sum(c['result']['win'] for c in calls)}笔 · 平均超额{alpha:+.2f}个百分点")
+        if len(stocks) > 1:
+            top = max(stocks, key=lambda code: sum(stocks[code]))
+            rest = mean(c["result"]["alpha"] for c in calls if c["code"] != top)
+            name = next(c["name"] for c in calls if c["code"] == top)
+            line += f" · 剔除贡献最高的{name}后{rest:+.2f}个百分点"
+        yield line + (" · 样本少" if dates < 10 or len(stocks) < 3 else "")
 
 
 def summarize(records, incomplete=()):
@@ -226,6 +293,7 @@ def summarize(records, incomplete=()):
             else:
                 detail = f"错过盈利且跑赢的机会{sum(r['win'] for r in rs)}/{n} · 躲过下跌{sum(r['gross'] < 0 for r in rs)}次"
             lines.append(f"{tag} · {detail}" + (" · 样本少" if dates < 10 else ""))
+    lines.extend(comparison_scores(records, incomplete))
     return lines
 
 
@@ -237,6 +305,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
     """Only a new or changed direction starts a new episode before its original expiry."""
     active, due, records, events = {}, [], [], []
     waiting = 0
+    checkpoints = []
     for signal, record in sorted(history.items()):
         if signal >= day or record.get("published") is not True or not record.get("calls"):
             continue
@@ -259,13 +328,20 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
                 c["due"] = limits.get(c["term"])
             if not c["due"] or c["due"] > day:
                 waiting += 1
+                if c["term"] == 60 and c["action"] == BUY:
+                    dates = calendar.sessions_in_range(limits[1], day)
+                    if 20 < len(dates) < 60 and len(dates) % 5 == 0:
+                        checkpoints.append((signal, c, [d.date().isoformat() for d in dates]))
                 continue
             if c.get("result"):
                 records.append((signal, c))
                 continue
             due.append((signal, c, limits[1]))
-    # Fetch only maturing exposures, bounded per issue so an outage cannot delay delivery indefinitely.
-    jobs = list(dict.fromkeys((c["code"], c["due"]) for _, c, _ in reversed(due)))[:32]
+    # Due calls always have priority over optional, non-scoring interim marks.
+    requests = [(c["code"], c["due"]) for _, c, _ in reversed(due)]
+    requests.extend((c["code"], day) for _, c, _ in checkpoints)
+    jobs = list(dict.fromkeys(requests))[:32]
+    progress = []
     with ThreadPoolExecutor(max_workers=5) as pool:
         tasks = {k: pool.submit(optional, fetch, *k, default={}) for k in jobs}
         for signal, c, start in due:
@@ -281,6 +357,14 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
                 c["scored_on"] = day
                 records.append((signal, c))
                 events.append(event(signal, c))
+        for signal, c, dates in checkpoints:
+            task = tasks.get((c["code"], day))
+            prices = paper(task.result() or {}, index, dates) if task else None
+            if prices:
+                net = prices["return_pct"] - c["cost"]
+                progress.append(f"{signal[5:]} {c['name']} · 中线试买第{len(dates)}/60日 · 未结算"
+                                f" · 暂估净{net:+.2f}% · 超额{net-prices['benchmark']:+.2f}个百分点"
+                                f" · 最大回撤{prices['drawdown']:.2f}%")
     incomplete = {(signal, c["term"]) for signal, c, _ in due if not c.get("result")}
-    return dict(changes=events, scores=summarize(records, incomplete), waiting=waiting,
+    return dict(changes=events, scores=progress + summarize(records, incomplete), waiting=waiting,
                 missing=len(due)-len(events), guide=GUIDE, count=len(records))

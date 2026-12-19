@@ -34,6 +34,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <p class="meta2">{{ row.business or '主营资料待核' }}</p>
 {% else %}<div class="badge">{{ s.advice or '' }}{% if s.changed %} · 上期{{ s.previous }}{% endif %}{% if s.hits %} · 命中{{ s.hits|join('、') }}{% endif %}</div>{% endif %}
 {% if s.plan %}<div class="reason"><b>{{ s.plan }}</b></div>{% endif %}
+{% if s.challenge %}<div class="line"><b>财报核对　</b>{{ s.challenge }}</div>{% endif %}
 {% if s.range_mark %}<div class="sub">{{ s.range_mark }}</div>{% endif %}
 <div class="tease"><p>{{ s.thesis or '本期个股解读未完成' }}</p>{% if s.spark %}<div class="chartbox"><svg class="chart" viewBox="0 0 114 34" role="img" aria-label="近二十日收盘价走势"><polyline points="{{ s.spark }}" stroke="#287b6d" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>近 20 日收盘</div>{% endif %}</div>
 <div class="handle"></div></summary>
@@ -42,6 +43,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% for item in s.details %}<div class="pair"><b>{{ item.label }}</b><div>{{ item.text }}</div></div>{% endfor %}
 <div class="pair risk"><b>主要反证</b><div>{{ s.risk or '本次未取得风险说明。' }}</div></div>
 <div class="reason"><b>下次核对　</b>{{ s.watch or '暂无具体条件。' }}</div>
+{% if s.report %}<div class="links"><a href="{{ s.report.url }}">{{ s.report.title }}</a></div>{% endif %}
 {% for item in s.filings %}<div class="links"><a href="{{ item.url }}">{{ item.title }}</a></div>{% endfor %}
 {% if row.code|length==6 and row.code.isdigit() %}<div class="links"><a href="https://basic.10jqka.com.cn/{{ row.code }}/operate.html">主营业务</a><a href="https://data.eastmoney.com/notices/stock/{{ row.code }}.html">公司公告</a><a href="https://emweb.eastmoney.com/PC_HSF10/FinanceAnalysis/Index?type=web&amp;code={{ 'SH' if row.code.startswith('6') else 'BJ' if row.code[0] in '489' else 'SZ' }}{{ row.code }}">财务指标</a></div>{% endif %}
 </div></details>

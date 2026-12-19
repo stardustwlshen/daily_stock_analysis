@@ -28,13 +28,19 @@ def panel(title, lines):
 def analysis_lines(row):
     if not row.get("valid"):
         return ["本期个股解读待补。"]
-    sections = [("模型判断", row.get("thesis")), ("主要风险", row.get("risk")),
-                ("下个交易日", row.get("watch"))]
-    sections.extend((item["label"], item["text"]) for item in row.get("details", []))
+    sections = [("主要风险", row.get("risk")), ("下个交易日", row.get("watch"))]
+    priority = {"经营现金流": 0, "同比核对": 1, "盘中核对": 2}
+    details = sorted(row.get("details", []), key=lambda item: priority.get(item["label"], 3))
+    sections.extend((item["label"], item["text"]) for item in details)
+    # The cover already shows the first 90 characters of the thesis.
+    if len(row.get("thesis") or "") > 90:
+        sections.append(("模型判断", row["thesis"]))
     body = [f"**{literal(label)}**　{literal(value[:150])}" for label, value in sections if value]
     lines = ["\n\n".join(body)] if body else []
     if row.get("plan_lines"):
         lines.insert(0, literal("\n".join(row["plan_lines"])))
+    if row.get("report"):
+        lines.append(f"[{literal(row['report']['title'])}]({row['report']['url']})")
     for filing in row.get("filings", [])[:2]:
         url = filing["url"].replace("(", "%28").replace(")", "%29")
         lines.append(f"[{literal(filing['title'])}]({url})")
@@ -104,6 +110,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                 f"<text_tag color='indigo'>{literal(label)}</text_tag>"))
                 if analysis.get("plan_mark"):
                     focus.append(md(literal(analysis["plan_mark"])))
+                if analysis.get("challenge"):
+                    focus.append(md("**财报核对**　" + literal(analysis["challenge"])))
                 if analysis.get("range_mark"):
                     focus.append(md(literal(analysis["range_mark"]), "notation"))
                 focus.append(md(" · ".join(literal(t) for t in (
@@ -154,6 +162,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             elements.append(md(f"**{literal(stock['name'])}**　{quote}\n" + info_summary))
             if stock.get("plan_mark"):
                 elements.append(md(literal(stock["plan_mark"])))
+            if stock.get("challenge"):
+                elements.append(md("**财报核对**　" + literal(stock["challenge"])))
             if stock.get("range_mark"):
                 elements.append(md(literal(stock["range_mark"]), "notation"))
             elements.append(panel(f"查看{literal(stock['name'])}依据",
@@ -224,11 +234,12 @@ def fit_card(card):
             if el["tag"] == "collapsible_panel":
                 yield el
 
-    for limit in (740, 440, 230):
+    for limit in (740, 540, 440, 320, 230):
         if encoded_size(card) <= 26000:
             return
         for group in walk(elements):
             for item in group["elements"]:
                 value = item["content"]
                 if value.startswith("**") and len(value) > limit:
-                    item["content"] = re.sub(r"&#?\d*$", "", value[:limit]) + "…"
+                    end = value.rfind("\n\n", 0, limit)
+                    item["content"] = (value[:end] if end > 0 else re.sub(r"&#?\d*$", "", value[:limit])) + "…"

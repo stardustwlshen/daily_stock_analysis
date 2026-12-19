@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from src.core.watchlist_financials import TABLES, filing_link, financial_checks
+
 TZ = ZoneInfo("Asia/Shanghai")
 INDEX = "sh000300"
 INDICES = {"sh000001": "上证指数", "sz399001": "深证成指", "sz399006": "创业板指", INDEX: "沪深300"}
@@ -134,7 +136,7 @@ def dated_fact(code, data, day):
                 if k == "SJLTZ":
                     title = "净利同比"
                 fields.append(f"{title}{r[k]/scale:{fmt}}{unit}")
-        return {"period": period, "revenue_growth": number(r.get("YSTZ")),
+        return {"period": period, "notice": r["NOTICE_DATE"][:10], "revenue_growth": number(r.get("YSTZ")),
                 "trailing_eps": trailing_eps(code, data, day, period),
                 "profit_growth": number(r.get("SJLTZ")), "name": r.get("SECURITY_NAME_ABBR"),
                 "industry": r.get("BOARD_NAME"), "cash": number(r.get("MGJYXJJE")),
@@ -219,13 +221,53 @@ def tracked_facts(codes, day):
     return {c: dated_fact(c, data, day) for c in symbols}
 
 
+def report_index(codes, day):
+    """One directory lookup per draft. Read-only queries to the public CNINFO disclosure search."""
+    wanted = {c for c in codes if re.fullmatch(r"[036489]\d{5}", c)}
+    if not wanted:
+        return []
+    host = "https://www.cninfo.com.cn"
+    directory = get(host + "/new/data/szse_stock.json")["stockList"]
+    names = [r["code"] + "," + r["orgId"] for r in directory if r.get("code") in wanted
+             and re.fullmatch(r"[a-zA-Z0-9]+", r.get("orgId") or "")]
+    since = date.fromisoformat(day) - timedelta(days=210)
+    rows = []
+    for i in range(0, len(names), 6):
+        params = dict(pageNum=1, pageSize=60, column="szse", tabName="fulltext",
+                      stock=";".join(names[i:i+6]), searchkey="", seDate=f"{since}~{day}", isHLtitle="true",
+                      category="category_ndbg_szsh;category_bndbg_szsh;category_yjdbg_szsh;category_sjdbg_szsh")
+        res = requests.post(host + "/new/hisAnnouncement/query", data=params, headers={"Referer": host + "/"},
+                            timeout=(4, 8))
+        res.raise_for_status()
+        payload = res.json()
+        batch = payload.get("announcements") or []
+        if len(batch) == payload.get("totalAnnouncement"):
+            rows.extend(batch)
+    return rows
+
+
+def statement(kind, codes):
+    names = ",".join(f'"{c}"' for c in codes if re.fullmatch(r"[036489]\d{5}", c))
+    if not names or kind not in TABLES:
+        return []
+    return get(FINANCE, reportName="RPT_DMSK_FN_" + kind, columns="ALL",
+               filter=f'(SECURITY_CODE in ({names}))', sortColumns="REPORT_DATE",
+               sortTypes="-1", pageSize=45)["result"]["data"]
+
+
 def collect(codes, tracked, day, asof):
-    keys = sorted(set(codes) | set(tracked) | set(INDICES))
+    keys = sorted(set(codes) | set(INDICES))
     with ThreadPoolExecutor(max_workers=6) as pool:
+        filings = pool.submit(optional, report_index, codes, day, default=[])
         quotes = {c: pool.submit(optional, daily, c, day, default={}) for c in keys}
         facts = {c: pool.submit(optional, financial, c, day, default={}) for c in codes}
         notices = pool.submit(optional, announcements, codes, asof - timedelta(days=7), asof)
+        statements = []
+        for i in range(0, len(codes), 6):
+            batch = codes[i:i+6]
+            statements.append((batch, {k: pool.submit(optional, statement, k, batch, default=[]) for k in TABLES}))
         old = sorted(set(tracked) - set(codes))
+        historical = {c: pool.submit(optional, daily, c, day, default={}) for c in old if c not in quotes}
         batches = [old[i:i+6] for i in range(0, len(old), 6)]
         reports = [pool.submit(optional, tracked_facts, group, day, default={}) for group in batches]
         updates = [pool.submit(optional, announcements, group, asof - timedelta(days=7), asof)
@@ -233,12 +275,20 @@ def collect(codes, tracked, day, asof):
         bars = {c: job.result() for c, job in quotes.items()}
         intraday = {c: pool.submit(optional, session_detail, c, day, bars[c], default={}) for c in codes}
         overview = optional(market, bars, day)
+        bars.update({c: job.result() for c, job in historical.items()})
         if not overview:
             overview = {"indices": [dict(name=name, **metrics(bars[k], day)) for k, name in INDICES.items()
                                     if "change" in metrics(bars[k], day)]}
         all_facts = {c: job.result() for c, job in facts.items()}
+        for batch, sources in statements:
+            tables = {k: job.result() for k, job in sources.items()}
+            for c in batch:
+                all_facts[c].update(optional(financial_checks, all_facts[c], c, day, tables, default={}))
         for code, job in intraday.items():
             all_facts[code].update(job.result())
+            link = optional(filing_link, all_facts[code], code, day, filings.result())
+            if link:
+                all_facts[code]["report"] = link
         for job in reports:
             all_facts.update(job.result())
         # A historical query failure must not block new selections, or imply a clean check.
