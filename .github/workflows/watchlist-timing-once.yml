@@ -1,16 +1,15 @@
 name: 股票日报单次隔离测速
-'on':
+on:
   push:
-    branches:
-    - main
-    paths:
-    - .github/workflows/watchlist-timing-once.yml
+    branches: [main]
+  schedule:
+    - cron: '21 15 19 12 *'
 permissions:
   contents: read
   actions: read
 jobs:
   preview:
-    if: github.repository == 'stardustwlshen/daily_stock_analysis' && github.ref == 'refs/heads/main' && github.event.before == 'ffde0b35545d00c670b8d4f3a573a7668af8bdc5' && github.run_attempt == 1
+    if: github.repository == 'stardustwlshen/daily_stock_analysis' && github.ref == 'refs/heads/main' && github.run_number == 1 && github.run_attempt == 1 && (github.event.before == '9d66898c907b904a560abee19c17e5c3ced0c495' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     environment: stock-daily
     timeout-minutes: 30
@@ -233,7 +232,7 @@ jobs:
         PHASE: after
       if: always()
   replay:
-    if: github.repository == 'stardustwlshen/daily_stock_analysis' && github.ref == 'refs/heads/main' && github.event.before == 'ffde0b35545d00c670b8d4f3a573a7668af8bdc5' && github.run_attempt == 1
+    if: github.repository == 'stardustwlshen/daily_stock_analysis' && github.ref == 'refs/heads/main' && github.run_number == 1 && github.run_attempt == 1 && (github.event.before == '9d66898c907b904a560abee19c17e5c3ced0c495' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     environment: stock-daily
     timeout-minutes: 30
