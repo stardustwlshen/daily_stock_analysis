@@ -194,6 +194,7 @@ def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=Non
                                       price=q.get("price"), risk=row.get("risk"), watch=row.get("watch"),
                                       cost=COST, version=VERSION, mark=mark, due=stamp, **tags[h]))
         row.update(plan=summary, plan_mark=mark, plan_lines=lines)
+        row["directions"] = labels
     return proposals
 
 
@@ -226,6 +227,9 @@ def bind_delivery(record, receipt):
     trial = record.get("rank_trial")
     if trial and trial.get("mark") in cards and receipt.get("confirmed_at"):
         trial["confirmed_at"] = receipt["confirmed_at"]
+    for item in record.get("observations", []):
+        if item.get("mark") in cards and receipt.get("confirmed_at"):
+            item["confirmed_at"] = receipt["confirmed_at"]
     for call in record.get("calls", []) + record.get("ranges", []) + record.get("screened", []):
         if call.get("mark") in cards and receipt.get("confirmed_at"):
             call["confirmed_at"] = receipt["confirmed_at"]
@@ -493,7 +497,8 @@ def review_condition(call, signal, day, calendar, start, bars, fact):
     return None
 
 
-def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, facts=None, ongoing=None):
+def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, facts=None, ongoing=None,
+                 monitored=None):
     """Track direction changes separately from the first open trial per security and term."""
     active, due, records, events = {}, [], [], []
     trials = {}
@@ -545,6 +550,8 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                         c.setdefault("overlap_of", origin)
                     elif not c.get("overlap_of"):
                         trials[key] = signal, c
+                        if monitored is not None and not c.get("result") and (not c["due"] or day <= c["due"]):
+                            monitored.append((signal, c))
                         code = c["code"]
                         if (c["term"] == 5 and (c.get("horizons") or {}).get("verified")
                                 and windows.get(code, "") <= signal):

@@ -234,7 +234,7 @@ def plan(day, mode, *, now=None):
                 if not all(p["code"] in body and p["name"] in body for p in previous["picks"]):
                     previous["published"] = None
             recover_old_views(issue["history"], issue, sent)
-            if previous.get("calls") or previous.get("ranges") or previous.get("screened"):
+            if any(previous.get(key) for key in ("calls", "ranges", "screened", "observations")):
                 from src.core.watchlist_advice import bind_delivery
                 bind_delivery(previous, sent)
         HISTORY.parent.mkdir(parents=True, exist_ok=True)

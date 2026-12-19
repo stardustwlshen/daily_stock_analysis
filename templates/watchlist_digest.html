@@ -42,6 +42,11 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 .sources .trace p{margin:4px 0 0;font-size:14px}
 .sources .recheck{background:#edf5f2;color:#174940;padding:10px 13px;border-radius:8px;font-size:14px;margin:12px 0}
 @media(max-width:480px){.sources{padding:14px}.sources .trace time{display:block}.sources .trace{padding-left:10px}}
+.question{padding:6px 0;color:var(--accent);font-weight:600;font-size:14px}
+.trail{font-size:14px;margin:6px 0;color:#385b59}.trail b{margin-right:9px}
+.sim .line{padding:9px 0}.sim .alert{color:#954f24}.sim .between{font-size:16px}
+.sim .between small{color:var(--accent)}.section h2{white-space:nowrap}.between .price{flex-shrink:0}
+@media(max-width:400px){.between .price span{display:block;text-align:right}.reason{padding:7px;font-size:13px}}
 </style></head>
 <body><main>
 {% macro ret(v) %}{% if v is number %}<span class="{{ 'up' if v>0 else 'down' if v<0 }}">{{ '%+.2f%%'|format(v) }}</span>{% else %}待核{% endif %}{% endmacro %}
@@ -52,15 +57,20 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <p class="meta2">{{ row.business or '主营资料待核' }}</p>
 {% else %}<div class="badge">{{ s.advice or '' }}{% if s.changed %} · 上期{{ s.previous }}{% endif %}{% if s.hits %} · 命中{{ s.hits|join('、') }}{% endif %}</div>{% endif %}
 {% if s.plan %}<div class="reason"><b>{{ s.plan }}</b></div>{% endif %}
-{% if s.challenge %}<div class="line"><b>财报核对　</b>{{ s.challenge }}</div>{% endif %}
-{% if s.range_mark %}<div class="sub">{{ s.range_mark }}</div>{% endif %}
+{% if s.shifts %}<div class="turn"><b>改判　</b>{{ s.shifts|join(' · ') }}</div>{% endif %}
+{% if s.trail %}<p class="trail"><b>{{ '历史回放' if edition.replay else '上次复查' }}</b>{{ s.trail[0] }}</p>{% endif %}
+{% if s.question %}<p class="question">{{ s.question.split('　')[-1] }}</p>{% endif %}
 <div class="tease"><p>{{ s.thesis or '本期个股解读未完成' }}</p>{% if s.spark %}<div class="chartbox"><svg class="chart" viewBox="0 0 114 34" role="img" aria-label="近二十日收盘价走势"><polyline points="{{ s.spark }}" stroke="#287b6d" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>近 20 日收盘</div>{% endif %}</div>
 <div class="handle"></div></summary>
 <div class="inside">{% if new and row.pool and row.eligible %}<p class="sub">{{ labels[row.strategy] }}榜从 {{ row.pool }} 只中筛至 {{ row.eligible }} 只，本股排名第 {{ row.rank }}。</p>{% endif %}
+{% if s.question and '待核' not in s.question %}<p class="sub">次日量价复查固定使用本期收盘价、五日和二十日均价中的最高值，以及近五日最低价。模拟试买另按原条件复查。</p>{% endif %}
+{% if s.trail and s.trail|length > 1 %}<div class="line"><b>此前量价复查</b>{% for item in s.trail[1:] %}<p class="sub">{{ item }}</p>{% endfor %}</div>{% endif %}
+{% if s.challenge %}<div class="line"><b>财报核对　</b>{{ s.challenge }}</div>{% endif %}
+{% if s.range_mark %}<div class="sub">{{ s.range_mark }}</div>{% endif %}
 {% if s.plan_lines %}{% for line in s.plan_lines %}<p class="line">{{ line }}</p>{% endfor %}{% endif %}
 {% for item in s.details %}<div class="pair"><b>{{ item.label }}</b><div>{{ item.text }}</div></div>{% endfor %}
 <div class="pair risk"><b>主要反证</b><div>{{ s.risk or '本次未取得风险说明。' }}</div></div>
-<div class="reason"><b>下次核对　</b>{{ s.watch or '暂无具体条件。' }}</div>
+<div class="reason"><b>个股跟踪　</b>{{ s.watch or '暂无具体条件。' }}</div>
 {% if s.report %}<div class="links"><a href="{{ s.report.url }}">{{ s.report.title }}</a></div>{% endif %}
 {% for item in s.filings %}<div class="links"><a href="{{ item.url }}">{{ item.title }}</a></div>{% endfor %}
 {% if row.code|length==6 and row.code.isdigit() %}<div class="links"><a href="https://basic.10jqka.com.cn/{{ row.code }}/operate.html">主营业务</a><a href="https://data.eastmoney.com/notices/stock/{{ row.code }}.html">公司公告</a><a href="https://emweb.eastmoney.com/PC_HSF10/FinanceAnalysis/Index?type=web&amp;code={{ 'SH' if row.code.startswith('6') else 'BJ' if row.code[0] in '489' else 'SZ' }}{{ row.code }}">财务指标</a></div>{% endif %}
@@ -72,9 +82,25 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <div class="row">
 <div><b>{{ t.name }}</b><small>{{ t.signal[5:] }} · {{ t.code }}{% if t.age %} · T+{{ t.age }}{% endif %}</small></div>
 <div><b class="tone" data-kind="{{ t.level }}">{{ (t.previous ~ ' → ') if t.revised else '' }}{{ t.level or ('已结算' if t.current else '待核') }}</b><small>{{ '原评 ' if t.advice else '' }}{{ t.original }}</small></div>
-<div><b>{{ ret(t.current.return_pct if t.current else none) }}</b><small>累计表现</small></div>
-<div><b>{{ '%+.2f'|format(t.current.excess_return_pct) if t.current else '—' }}</b><small>超额百分点</small></div>
+<div><b>{{ '%.2f'|format(t.entry) if t.entry is number else '—' }}</b><small>起算开盘价</small></div>
+<div><b>{{ '%.2f'|format(t.close) if t.close is number else '—' }}</b><small>跟踪收盘价</small></div>
 </div>
+{% if t.missing %}<div class="sub">{% for h in t.missing %}T+{{ h }} {% endfor %}待补</div>{% endif %}
+{% if t.published is none and not edition.replay %}<div class="sub">旧档回执未关联</div>{% endif %}
+{% if t.check and not t.observation %}<div class="sub">{{ t.check }} · 原区间 {{ '%.2f'|format(t.floor) }}–{{ '%.2f'|format(t.ceiling) }} 元</div>{% endif %}
+<div class="reasoning"><span>{{ t.why or t.check or ('跟踪中' if t.due else '待日历更新') }}</span><small>查看详情 ＋</small></div>
+{% if t.next_check %}<div class="nextcheck"><b>下一步　</b>{{ t.next_check }}</div>{% endif %}
+</summary><div class="inside">
+{% if t.observation %}<div class="pair"><b>次日复查</b><div>{{ t.observation }}</div></div>{% endif %}
+{% if t.reason or t.strategy %}<div class="pair"><b>原入选依据</b><div>{{ t.reason or labels.get(t.strategy,'') }}</div></div>{% endif %}
+{% if t.thesis %}<div class="pair"><b>当时判断</b><div>{{ t.thesis }}</div></div>{% endif %}
+{% if t.watch %}<div class="pair"><b>当时观察条件</b><div>{{ t.watch }}</div></div>{% endif %}
+{% if t.risk %}<div class="pair risk"><b>风险</b><div>{{ t.risk }}</div></div>{% endif %}
+{% if t.check and t.observation %}<div class="pair"><b>原区间</b><div>{{ '%.2f'|format(t.floor) }}–{{ '%.2f'|format(t.ceiling) }} 元，{{ t.check }}</div></div>{% endif %}
+{% if t.fact %}<div class="pair"><b>财报核对</b><div>{{ t.fact }}</div></div>{% endif %}
+{% if t.headline %}<div class="pair"><b>近期公告</b><div><a href="{{ t.headline.url }}">{{ t.headline.time }}　{{ t.headline.title }}</a></div></div>{% endif %}
+{% if t.current %}<p class="sub">累计表现 {{ ret(t.current.return_pct) }}　相对沪深 300 {{ '%+.2f'|format(t.current.excess_return_pct) }} 个百分点</p>{% endif %}
+{% if t.turn %}<div class="turn">{{ t.turn }}</div>{% endif %}
 {% if t.path and not mini %}<div class="path">
 <div><svg class="plot" viewBox="0 0 240 50" preserveAspectRatio="none" aria-label="个股与沪深300的累计表现">
 <polyline points="{{ t.benchmark_path }}" stroke="#98a7ab" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
@@ -83,42 +109,50 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <div><b>{{ '%.2f'|format(t.entry) }} → {{ '%.2f'|format(t.close) }} 元</b><div class="sub">最高 {{ '%+.2f%%'|format(t.peak) }}　最大回撤 {{ '%.2f%%'|format(t.max_dd) }}</div>
 <div class="guide">实线为个股，虚线为沪深 300</div></div></div>{% endif %}
 {% if not mini %}<div class="checkpoints">{% for h in ['1','3','5','10','20'] %}{% if t.results and t.results.get(h) %}<span><em>T+{{ h }}</em>{{ ret(t.results[h].return_pct) }}</span>{% endif %}{% endfor %}</div>{% endif %}
-{% if t.missing %}<div class="sub">{% for h in t.missing %}T+{{ h }} {% endfor %}待补</div>{% endif %}
-{% if t.published is none and not edition.replay %}<div class="sub">旧档回执未关联</div>{% endif %}
-{% if t.turn %}<div class="turn">{{ t.turn }}</div>{% endif %}
-<div class="reasoning"><span>{{ t.why or t.check or ('跟踪中' if t.due else '待日历更新') }}</span><small>查看详情 ＋</small></div>
-{% if t.next_check %}<div class="nextcheck"><b>下一步　</b>{{ t.next_check }}</div>{% endif %}
-</summary><div class="inside">
-{% if t.reason or t.strategy %}<div class="pair"><b>原入选依据</b><div>{{ t.reason or labels.get(t.strategy,'') }}</div></div>{% endif %}
-{% if t.thesis %}<div class="pair"><b>当时判断</b><div>{{ t.thesis }}</div></div>{% endif %}
-{% if t.watch %}<div class="pair"><b>当时观察条件</b><div>{{ t.watch }}</div></div>{% endif %}
-{% if t.risk %}<div class="pair risk"><b>风险</b><div>{{ t.risk }}</div></div>{% endif %}
-{% if t.check %}<div class="pair"><b>原区间</b><div>{{ '%.2f'|format(t.floor) }}–{{ '%.2f'|format(t.ceiling) }} 元，{{ t.check }}</div></div>{% endif %}
-{% if t.fact %}<div class="pair"><b>财报核对</b><div>{{ t.fact }}</div></div>{% endif %}
-{% if t.headline %}<div class="pair"><b>近期公告</b><div><a href="{{ t.headline.url }}">{{ t.headline.time }}　{{ t.headline.title }}</a></div></div>{% endif %}
 {% if t.nodes and mini %}<p class="sub">{{ t.nodes }}</p>{% endif %}
 {% if t.series %}<div class="session"><span>日期</span><span>收盘价</span><span>累计</span><span>超额百分点</span></div>
 {% for pt in t.series %}<div class="session"><span>{{ pt.day[5:] }}</span><span>{{ '%.2f'|format(pt.close) }}</span><span>{{ ret(pt.gain) }}</span><span>{{ '%+.2f'|format(pt.gain-pt.bench) }}</span></div>{% endfor %}{% endif %}
-{% if t.reviews %}<p class="sub">跟踪强度　{% for d,v in t.reviews|dictsort %}{% if loop.changed(v.level) %}{{ d[5:] }} {{ v.level }}　{% endif %}{% endfor %}</p>{% endif %}
+{% if t.timeline %}<p class="sub" style="white-space:pre-line">{{ t.timeline }}</p>{% endif %}
 </div></details>
 {% endmacro %}
 <header><div class="meta"><span>A 股收盘观察{% if not has_prior and not tracking %} · 首份日报{% endif %}</span><time>{{ day }}</time></div>
-{% if edition.featured %}<h1>{{ '往期样报复盘' if edition.replay else '往期推荐跟踪' }}</h1>
-<div class="breadth">跟踪 {{ edition.count_tracking }} 只　·　次日开盘起算　·　超额对比沪深 300</div>
-{% else %}<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth }}</div>{% endif %}</header>
-{% if edition.replay %}<div class="notice">历史样报与公开榜单分列，均不计入正式群报业绩。持有、观望等是当时的意见，今日强度按收盘资料复核。</div>{% endif %}
+<h1>自选与推荐观察</h1>
+<div class="breadth">自选 {{ watch|length }} 只　·　新候选 {{ picks|length }} 只　·　往期跟踪 {{ edition.count_tracking or 0 }} 只</div>
+<div class="breadth">下次复查 {{ edition.next_day or '交易日待核' }}　·　试买仅作模拟</div></header>
+{% if edition.replay %}<div class="notice">历史样报回放 · 量价条件按历史日线逐日重算，候选与往期样报均不计入正式群报业绩。</div>{% endif %}
 {% set grade = edition.assessment %}
 {% if edition.trials %}<div class="notice"><b>今日建议</b>　{{ edition.trials }}</div>{% endif %}
 {% macro update(u) %}<article><b>{{ u.title }}</b>{% if u.url %}<a href="{{ u.url }}">{{ u.text }}</a>{% else %}{{ u.text }}{% endif %}
 {% if u.question %}<p class="ask">{{ u.question }}</p>{% endif %}</article>{% endmacro %}
-{% if edition.updates %}<section class="changebox"><h2>本期变化</h2>
-{% for u in edition.updates[:2] %}{{ update(u) }}{% endfor %}
-{% if edition.updates|length > 2 %}<details><summary>其他变化 · {{ edition.updates|length - 2 }} 项 ＋</summary>
-{% for u in edition.updates[2:] %}{{ update(u) }}{% endfor %}</details>{% endif %}
+{% if edition.updates %}<section class="changebox">{% if edition.prominent %}<h2>本期变化</h2>{% endif %}
+{% for u in edition.updates[:edition.prominent] %}{{ update(u) }}{% endfor %}
+{% if edition.updates|length > edition.prominent %}<details><summary>{{ '其他变化' if edition.prominent else '本期变化' }} · {{ edition.updates|length - edition.prominent }} 项 ＋</summary>
+{% for u in edition.updates[edition.prominent:] %}{{ update(u) }}{% endfor %}</details>{% endif %}
 </section>{% endif %}
+<nav aria-label="查看个股分析">{% for s in watch+picks %}<a href="#stock-{{ s.code }}">{{ s.name }}</a>{% endfor %}</nav>
+<div class="section"><h2><i>01</i>我的自选</h2><small>{{ watch|length }} 只 · 展开查看风险与经营跟踪</small></div>
+{% if edition.next_day or edition.replay %}<p class="guide">短线、波段、中线分别观察 5、20、60 个交易日。放量指超过此前五日均量。</p>{% endif %}
+{% for s in watch %}{{ stock(s,s) }}{% else %}<p>当前自选名单为空。</p>{% endfor %}
+<div class="section"><h2><i>02</i>今日发现 · 推荐观察</h2><small>初筛 {{ edition.count or picks|length }} 只 · 复核保留 {{ picks|length }} 只</small></div>
+
+{% for note in notes %}<p class="notice">{{ note }}</p>{% endfor %}
+{% for p in picks %}{{ stock(p,p.analysis,true) }}{% else %}<p>本期没有新增候选。</p>{% endfor %}
+{% if edition.excluded %}<details class="history"><summary>未入选的原因 ＋</summary><div class="inside">{% for e in edition.excluded %}<p>{{ e }}</p>{% endfor %}</div></details>{% endif %}
+{% if edition.simulations %}
+<div class="section"><h2>模拟观察</h2><small>{{ edition.simulations|length }} 只 · 到期前同股同周期只跟踪首笔</small></div>
+{% for g in edition.simulations %}<details class="sim">
+<summary><div class="between"><b>{{ g.name }} <span class="code">{{ g.code }} · {{ g.scope }}</span></b><small>试买依据 ＋</small></div>
+{% for e in g.entries %}<p class="line{{ ' alert' if e.priority == 0 }}">{{ e.line }}</p>{% endfor %}</summary>
+<div class="inside">{% for e in g.entries %}<p class="line">{{ e.line.split(' · ')[0] }}　{{ e.why or '原条件待核' }}</p>{% endfor %}</div>
+</details>{% endfor %}{% endif %}
+{% if edition.featured %}<div class="section"><h2><i>03</i>{{ '往期样报复盘' if edition.replay else '往期推荐跟踪' }}</h2><small>次日开盘起算 · 相对沪深 300</small></div>{% endif %}
+{% if grade and grade.changes %}<details class="history"><summary><b>建议到期与补录 · {{ grade.changes|length }} 笔</b></summary><div class="inside">{% for change in grade.changes %}<p class="line">{{ change }}</p>{% endfor %}</div></details>{% endif %}
+{% for t in edition.featured %}{{ review(t) }}{% endfor %}
+{% if edition.featured %}<p class="guide">原评保留当期模型意见，分数为情绪评分。今日强度按相对表现、盈利、现金流及风险公告更新。</p>{% endif %}
+{% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
 {% if edition.research %}<section class="sources" id="sources"><h2>调研与产业跟踪</h2>
 <p class="guide">日期为披露日。交流记录反映公司当时的表述，产业链公司仅作行业参照，未确认供销关系。</p>
-{% for group in edition.research %}<details id="research-{{ group.code }}"{% if edition.replay and loop.index <= 2 %} open{% endif %}>
+{% for group in edition.research %}<details id="research-{{ group.code }}">
 <summary><b>{{ group.name }}</b>{% if group['items']|selectattr('fresh')|list %}<span class="flag">近期新增</span>{% endif %}
 <small>{{ group['items']|length }} 条资料</small></summary>
 {% for v in group['items'] %}<article class="trace"><time>{{ v.date }}</time><a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">{{ v.kind }} ↗</a>
@@ -126,24 +160,12 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if group.check %}<p class="recheck"><b>待验证　</b>{{ group.check }}</p>{% endif %}
 {% if group.missing %}<p class="guide">本期未取全　{{ group.missing|join('、') }}</p>{% endif %}
 </details>{% endfor %}</section>{% endif %}
-{% if grade and grade.changes %}<details class="history" open><summary><b>建议到期与补录 · {{ grade.changes|length }} 笔</b></summary><div class="inside">{% for change in grade.changes %}<p class="line">{{ change }}</p>{% endfor %}</div></details>{% endif %}
-{% for t in edition.featured %}{{ review(t) }}{% endfor %}
 {% if grade %}<details class="history"><summary><b>建议成绩 · 已评 {{ grade.count }} 笔 · 跟踪 {{ grade.waiting }} 笔{% if grade.missing %} · 待补 {{ grade.missing }} 笔{% endif %} ＋</b></summary>
 <div class="inside">{% for line in grade.scores %}<p class="line">{{ line }}</p>{% endfor %}<p class="sub">{{ grade.guide }}</p></div></details>{% endif %}
 {% if grade and grade.screened %}<details class="history"><summary><b>模型筛掉的机会 ＋</b></summary>
 <div class="inside">{% for line in grade.screened %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
-{% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
 {% if edition.events %}<details class="history"><summary><b>节点结算与补录 · {{ edition.events|length }} 项 ＋</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.weekly %}<details class="history"><summary><b>每周复盘 · 策略与模拟试买 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
-{% if edition.featured %}<p class="guide">原评保留当期模型意见，分数为情绪评分。今日强度按相对表现、盈利、现金流及风险公告更新。</p>{% endif %}
-<nav aria-label="查看个股分析">{% for s in watch+picks %}<a href="#stock-{{ s.code }}">{{ s.name }}</a>{% endfor %}</nav>
-<div class="section"><h2><i>01</i>我的自选</h2><small>{{ watch|length }} 只 · 点开查看依据与反证</small></div>
-{% for s in watch %}{{ stock(s,s) }}{% else %}<p>当前自选名单为空。</p>{% endfor %}
-<div class="section"><h2><i>02</i>今日发现</h2><small>初筛 {{ edition.count or picks|length }} 只 · 复核保留 {{ picks|length }} 只</small></div>
-
-{% for note in notes %}<p class="notice">{{ note }}</p>{% endfor %}
-{% for p in picks %}{{ stock(p,p.analysis,true) }}{% else %}<p>本期没有新增候选。</p>{% endfor %}
-{% if edition.excluded %}<div class="reject"><b>未入选的原因</b>{% for e in edition.excluded %}<p>{{ e }}</p>{% endfor %}</div>{% endif %}
 {% if edition.radar or edition.tape %}<details class="history"><summary>市场与筛选范围 ＋</summary><div class="inside"><p class="sub">{{ edition.tape }}　{{ edition.breadth }}</p><p class="sub">{{ edition.coverage }}　{{ edition.radar }}</p></div></details>{% endif %}
 {% set settled = tracking|reject('in',edition.active)|list %}
 {% if settled %}<details class="history"><summary>已结算 · {{ settled|length }} 笔 ＋</summary><div class="inside">{% for t in settled %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}

@@ -39,12 +39,39 @@ def analysis_lines(row):
     lines = ["\n\n".join(body)] if body else []
     if row.get("plan_lines"):
         lines.insert(0, literal("\n".join(row["plan_lines"])))
+    if row.get("range_mark"):
+        lines.append(literal(row["range_mark"]))
+    if len(row.get("trail", [])) > 1:
+        lines.append("此前量价复查\n" + literal("\n".join(row["trail"][1:])))
     if row.get("report"):
         lines.append(f"[{literal(row['report']['title'])}]({row['report']['url']})")
     for filing in row.get("filings", [])[:2]:
         url = filing["url"].replace("(", "%28").replace(")", "%29")
         lines.append(f"[{literal(filing['title'])}]({url})")
     return lines or ["本期暂无更多观察条件。"]
+
+
+def observation_lines(row):
+    if row.get("shifts"):
+        yield md("**改判**　" + literal(" · ".join(row["shifts"])))
+    if row.get("trail"):
+        yield md("**回看**　" + literal(row["trail"][0]))
+    if row.get("question"):
+        yield md(literal(row["question"]))
+
+
+def simulation_panels(groups):
+    for offset in range(0, len(groups), 6):
+        batch = groups[offset:offset+6]
+        rows = []
+        for group in batch:
+            lines = [f"**{literal(group['name'])}**　{literal(group['code'])} · {literal(group['scope'])}"]
+            for entry in group["entries"]:
+                lines.append(literal(entry["line"]))
+                if entry.get("why"):
+                    lines.append("原判断　" + literal(entry["why"]))
+            rows.append("\n".join(lines))
+        yield panel(f"模拟观察 · 试买 {len(batch)} 只", rows)
 
 
 def source_links(code):
@@ -84,21 +111,25 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
     chunks = [watch[i:i + 3] for i in range(0, len(watch), 3)] or [[]]
     cards = []
     for index, chunk in enumerate(chunks):
-        elements = []
+        elements, discovery = [], []
         if index == 0:
             focus = []
             featured = edition.get("featured") or []
-            grade = edition.get("assessment") or {}
             if edition.get("trials"):
                 focus.append(md("**今日建议**　" + literal(edition["trials"])))
-            if grade.get("changes"):
-                focus.append(md("**建议到期**　" + literal(grade["changes"][0].split("｜")[0])))
+            if edition.get("next_day") or edition.get("simulations"):
+                when = edition["next_day"][5:] if edition.get("next_day") else "交易日待核"
+                focus.append(md(f"下次复查 {when} · 放量指超过本期五日均量 · 5 / 20 / 60 日试买仅作模拟", "notation"))
             if edition.get("replay"):
                 focus.append(md("历史样报复盘 · 不计入群发成绩", "notation"))
             updates = edition.get("updates", [])
-            if updates:
+            prominent = edition.get("prominent", min(len(updates), 2))
+            if prominent:
                 focus.append(md("**本期变化**", "heading-3"))
-                focus.extend(md(update_text(item)) for item in updates[:2])
+                focus.extend(md(update_text(item)) for item in updates[:prominent])
+            if chunk and focus:
+                elements.extend(focus)
+                focus = []
             if featured:
                 focus.append(md(f"**往期跟踪**　{edition['count_tracking']} 只 · 次日开盘起", "heading-3"))
                 for t in featured:
@@ -108,15 +139,16 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                     cur = t.get("current")
                     gain = (f"{cur['return_pct']:+.2f}%　超额{cur['excess_return_pct']:+.2f}个百分点"
                             if cur else "价格待核")
-                    focus.append(md(f"**{literal(t['name'])}**　{literal(label)}　{gain}"))
+                    focus.append(md(f"**{literal(t['name'])}**　{literal(label)}"))
                     text = f"{t['signal'][5:]}　{t['original']} · T+{t['age']}　{t.get('why', '')}"
                     focus.append(md(literal(text), "notation"))
-                    if t.get("turn") or t.get("next_check"):
-                        focus.append(md(literal(" · ".join(filter(None, [t.get("turn"), t.get("next_check")])))))
+                    if t.get("next_check"):
+                        focus.append(md("**下一步**　" + literal(t["next_check"])))
                     if t.get("fresh") and not t.get("highlighted"):
                         a = t["headline"]
                         focus.append(md(f"[{literal(a['title'][:58])}]({a['url']})"))
-                    detail = [t.get("nodes"), t.get("thesis"), t.get("watch")]
+                    detail = [t.get("observation"), t.get("timeline"), t.get("thesis"), t.get("watch"),
+                              gain, t.get("turn"), t.get("nodes")]
                     if t.get("max_dd") is not None and t.get("close") is not None:
                         detail.insert(0, f"开盘 {t['entry']:.2f} → 最新 {t['close']:.2f} 元 · 最大回撤 {t['max_dd']:.2f}%")
                     if t.get("missing"):
@@ -127,7 +159,12 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             elif edition.get("headline"):
                 focus.append(md("**" + literal(edition["headline"]) + "**", "heading-3"))
             focus.append(md(f"**今日发现**　{len(picks)} 只", "heading-3"))
-            for pick in picks:
+            groups = [focus]
+            for i, pick in enumerate(picks):
+                if i and encoded_size(focus) > 9000:
+                    # Allow pagination at a stock boundary, never inside its receipt markers.
+                    focus = [md("**今日发现 · 续**", "heading-3")]
+                    groups.append(focus)
                 name = literal(pick["name"])
                 label = pick.get("advice") or labels[pick["strategy"]]
                 if pick.get("score") is not None:
@@ -137,10 +174,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                 f"<text_tag color='indigo'>{literal(label)}</text_tag>"))
                 if analysis.get("plan_mark"):
                     focus.append(md(literal(analysis["plan_mark"])))
+                focus.extend(observation_lines(analysis))
                 if analysis.get("challenge"):
                     focus.append(md("**财报核对**　" + literal(analysis["challenge"])))
-                if analysis.get("range_mark"):
-                    focus.append(md(literal(analysis["range_mark"]), "notation"))
                 focus.append(md(" · ".join(literal(t) for t in (
                     pick.get("industry") or "行业待核", pick.get("business") or "主营资料待核"))))
                 if analysis.get("thesis"):
@@ -162,13 +198,16 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             focus.extend(md(literal(note), "notation") for note in notes)
             if edition.get("excluded"):
                 focus.append(panel("未入选的原因", [literal(s) for s in edition["excluded"]]))
-            elements.append({"tag": "column_set", "columns": [{
-                "tag": "column", "width": "weighted", "weight": 1, "background_style": "indigo-50",
-                "padding": "12px", "vertical_spacing": "8px", "elements": focus,
-            }]})
-            for offset in range(2, len(updates), 10):
+            # Keep the self-selected names ahead of the discovery list in full issues.
+            destination = discovery if elements else elements
+            for group in groups:
+                destination.append({"tag": "column_set", "columns": [{
+                    "tag": "column", "width": "weighted", "weight": 1, "background_style": "indigo-50",
+                    "padding": "12px", "vertical_spacing": "8px", "elements": group,
+                }]})
+            for offset in range(prominent, len(updates), 10):
                 batch = updates[offset:offset+10]
-                elements.append(panel(f"其他变化 · {len(batch)} 项", [update_text(u) for u in batch]))
+                destination.append(panel(f"本期变化 · 另有 {len(batch)} 项", [update_text(u) for u in batch]))
 
         elements.append(md(f"**自选跟踪**　{len(watch)} 只　<font color='grey'>点股票名看分析</font>", "heading-3"))
         if not chunk:
@@ -192,13 +231,15 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             elements.append(md(f"**{literal(stock['name'])}**　{quote}\n" + info_summary))
             if stock.get("plan_mark"):
                 elements.append(md(literal(stock["plan_mark"])))
+            elements.extend(observation_lines(stock))
             if stock.get("challenge"):
                 elements.append(md("**财报核对**　" + literal(stock["challenge"])))
-            if stock.get("range_mark"):
-                elements.append(md(literal(stock["range_mark"]), "notation"))
             elements.append(panel(f"查看{literal(stock['name'])}依据",
                                   [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 
+        elements.extend(discovery)
+        if index == 0:
+            elements.extend(simulation_panels(edition.get("simulations", [])))
         if index == len(chunks) - 1:
             if edition.get("research"):
                 elements.append(md("**调研与产业跟踪**　按披露日列示。产业链公司仅作行业参照，未确认供销关系。", "notation"))
@@ -224,9 +265,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                       ["\n\n".join(literal(s) for s in batch)]))
             for offset in range(0, len(active), 18):
                 batch = active[offset:offset+18]
-                elements.append(panel(f"往期跟踪 · {len(batch)} 条",
-                                      ["\n".join(literal(r["line"] + (" · " + r["nodes"] if r.get("nodes") else ""))
-                                                 for r in batch)]))
+                lines = [" · ".join(filter(None, (r["line"], r.get("observation"), r.get("timeline"), r.get("nodes"))))
+                         for r in batch]
+                elements.append(panel(f"往期跟踪 · {len(batch)} 条", [literal("\n".join(lines))]))
             if edition.get("weekly"):
                 elements.append(panel("每周复盘 · 策略与模拟试买", ["\n".join(literal(s) for s in edition["weekly"])]))
             elements.append(md(f"[规则榜]({source}) · 超额对比沪深300 · 跟踪强度按行情与公开资料更新，"

@@ -22,6 +22,7 @@ from src.core.watchlist_card import build_cards, literal
 from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optional
 from src.core import watchlist_horizons as horizons
+from src.core import watchlist_observation as observation
 from src.core.watchlist_earnings import annotate, broker_line, explanation
 from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
@@ -229,6 +230,13 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking, *,
     for t in tracking:
         t["line"] = track_line(t, edition.get("replay", False))
         t["original"] = original_view(t)
+        timeline, last_level = [], None
+        for stamp, view in sorted(t.get("reviews", {}).items()):
+            if stamp <= day and view["level"] != last_level:
+                last_level = view["level"]
+                timeline.append(f"{stamp[5:]} {last_level} · {view.get('reason', '')}")
+        if len(timeline) > 1:
+            t["timeline"] = "跟踪变化\n" + "\n".join(timeline[-5:])
         t["nodes"] = "  ".join(f"T+{h} {t['results'][str(h)]['return_pct']:+.2f}%"
                                for h in (1, 3, 5, 10, 20) if str(h) in t.get("results", {}))
         if t.get("series"):
@@ -268,6 +276,7 @@ def write_report(day, watch, analyses, history, picks, hits, notes, tracking, *,
                                      f"{stat['n']}笔 · 胜率{stat['win']:.0f}% · 超额{stat['alpha']:+.2f}个百分点")
         else:
             edition["weekly"].append(stat_line(stat))
+    edition["prominent"] = sum(u.get("rank", 0) < 2 for u in edition.get("updates", [])[:2])
     rows = []
     for code in watch:
         row = analyses.get(code, {"code": code, "name": code, "valid": False}).copy()
@@ -358,6 +367,9 @@ def inputs(day, watch, history, calendar, fetch=fetch_day):
               for p in r["picks"] if not {"1", "3", "20"}.issubset(p.get("results", {}))}
     active.update(b["code"] for k, r in history.items() if k < day and r.get("published") is True
                   for b in r.get("ranges", []) if b.get("confirmed_at") and "covered" not in b
+                  and (date.fromisoformat(day) - date.fromisoformat(k)).days <= 30)
+    active.update(item["code"] for k, r in history.items() if k < day and r.get("published") is True
+                  for item in r.get("observations", []) if item.get("confirmed_at") and "outcome" not in item
                   and (date.fromisoformat(day) - date.fromisoformat(k)).days <= 30)
     sectors = industry_counts(runs, day)
     old = prior(history, day).get("sectors", {})
@@ -542,8 +554,9 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
             continue
         picks.append(dict(p, **snapshot(row)))
     codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
-    ongoing = {}
-    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts, ongoing=ongoing)
+    ongoing, monitored = {}, []
+    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts,
+                              ongoing=ongoing, monitored=monitored)
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
     trial = {}
     risk_note = ""
@@ -562,9 +575,15 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
         if trial:
             trial["mark"] = literal(trial["text"])
             notes = [*notes, trial["text"]]
+    questions = observation.prepare(day, calendar, codes, analyses, bars, quotes, facts)
+    simulations = observation.simulations(day, calendar, monitored, calls, codes, bars, facts)
     ranges = forecast(day, calendar, codes, analyses, bars, facts)
     assessment["scores"] = evaluate(history, day, calendar, bars) + assessment["scores"]
     tracking = audit_history(history, day, fetch, calendar, bars, facts, notices)
+    if replay:
+        observation.replay_prices(day, calendar, codes, analyses, bars, facts)
+    else:
+        observation.review(day, calendar, history, codes, analyses, tracking, bars, facts)
     names = {c: analyses[c].get("name") or c for c in watch}
     for t in tracking:
         if (not t["baseline"] and (t.get("published") is True or (replay and t.get("sample")))
@@ -599,7 +618,8 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     if weekly:
         assessment["comparison"].extend(rank_results(history, day, calendar, timely))
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
-                   assessment=assessment, updates=updates, research=list(research.values()),
+                   assessment=assessment, updates=updates, research=list(research.values()), simulations=simulations,
+                   next_day=deadlines(calendar, day).get(1),
                    asof=asof.strftime("%m-%d %H:%M"), trials="\n".join(filter(None, (trial_summary(calls), risk_note))) if not replay else "",
                    comparison=assessment["comparison"] if weekly else [],
                    stats=scorecard(tracking) if weekly else [])
@@ -612,6 +632,7 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}
     gaps = {c for c in names if notices is None or notices.get(c, []) is None}
     history[day] = dict(calls=[] if replay else calls, ranges=[] if replay else ranges,
+                        observations=[] if replay else questions,
                         rank_trial={} if replay else trial, evidence={} if replay else assessments,
                         annual_events=annual_events, screened=screened, notice_ids=notice_ids, alerts=assessment["alerts"],
                         notice_checked=sorted(set(names) - gaps), notice_gaps=sorted(gaps),
