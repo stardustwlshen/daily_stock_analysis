@@ -14,6 +14,7 @@ from lxml import etree, html
 
 from src.core.watchlist_data import TZ, NOTICES, number, optional, tracked_facts
 from src.core.watchlist_document import LIMIT
+from src.core.watchlist_earnings import forecast_value
 
 NDRC = "https://www.ndrc.gov.cn/xxgk/zcfb/tz/"
 GOV = "https://sousuo.www.gov.cn/search-gov/data"
@@ -102,6 +103,10 @@ def read_record(ident):
     if not re.fullmatch(r"AN\d{12,24}", ident):
         raise ValueError("Bad document id")
     raw = document(f"https://pdf.dfcfw.com/pdf/H2_{ident}_1.pdf", LIMIT)
+    return extract_record(raw)
+
+
+def extract_record(raw):
     # Do not inherit API credentials, package search paths or a network session in the parser.
     try:
         result = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("watchlist_document.py"))],
@@ -345,6 +350,58 @@ def assemble(codes, names, topics, indexes, records, peers, ndrc, policies, seen
     return groups
 
 
+def report_sample(code, item):
+    """The vendor's floating year columns cannot identify the historical forecast year."""
+    year = item["period"][:4]
+    start, end = year + "-09-01", year + "-12-31"
+    cutoff = min(item.get(key) or item["notice"] for key in ("forecast", "flash", "notice"))
+    rows = json.loads(document("https://reportapi.eastmoney.com/report/list", 1_000_000,
+                               pageSize=100, pageNo=1, code=code, industryCode="*", industry="*",
+                               rating="*", ratingChange="*", beginTime=start, endTime=end, qType=0, p=1))["data"]
+    names = {}
+    for r in sorted(rows, key=lambda v: v.get("publishDate") or "", reverse=True):
+        ident, org = r.get("infoCode") or "", r.get("orgCode") or ""
+        if (r.get("stockCode") != code or not re.fullmatch(r"AP\d{12,24}", ident)
+                or not re.fullmatch(r"\d{4,16}", org)):
+            continue
+        dt = max(date.fromisoformat(r["publishDate"][:10]), datetime.strptime(ident[2:10], "%Y%m%d").date())
+        if start <= dt.isoformat() <= end and dt.isoformat() < cutoff:
+            names.setdefault(org, dict(org=org, date=dt.isoformat(), id=ident))
+    return list(names.values())[:4]
+
+
+def read_estimate(report, year):
+    ident = report["id"]
+    if not re.fullmatch(r"AP\d{12,24}", ident):
+        return None
+    value = forecast_value(extract_record(document(f"https://pdf.dfcfw.com/pdf/H3_{ident}_1.pdf", LIMIT)), year)
+    if value is not None:
+        return dict(report, value=value)
+
+
+def estimate_candidates(codes, names, history, day):
+    # Reuse only published snapshots. Rotate uncovered issuers instead of retrying the same two every day.
+    pending = []
+    for c in codes:
+        item = names[c].get("earnings")
+        if not item or item.get("keep") is None:
+            continue
+        for stamp, record in sorted(history.items(), reverse=True):
+            if stamp >= day or record.get("published") is not True:
+                continue
+            old = record.get("financials", {}).get(c, {}).get("earnings") or {}
+            if (old.get("estimates") and all(old.get(k) == item.get(k)
+                    for k in ("period", "notice", "forecast", "flash"))):
+                item["estimates"] = old["estimates"]
+                break
+        else:
+            pending.append(c)
+    if not pending:
+        return []
+    i = date.fromisoformat(day).toordinal() % len(pending)
+    return (pending[i:] + pending[:i])[:2]
+
+
 def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
     """Bound the fan-out per digest and abandon slow sources independently of the price pipeline."""
     until = min(asof.astimezone(TZ), datetime.combine(date.fromisoformat(day), time.max, TZ))
@@ -380,7 +437,9 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
         figures = [ask(tracked_facts, group, day) for group in batches]
         lookup = {c: ask(disclosures, c, until) for c in dict.fromkeys(codes[:12] + peers + following)}
         feeds = {q: ask(policy_search, q, until) for q in list(queries)[:6]}
-        wait(lookup.values(), timeout=max(0, end - monotonic() - min(14, budget/2)))
+        sample = {c: ask(report_sample, c, names[c]["earnings"])
+                  for c in estimate_candidates(codes, names, history, day)}
+        wait([*lookup.values(), *sample.values()], timeout=max(0, end - monotonic() - min(14, budget/2)))
         indexes = {c: answer(job) for c, job in lookup.items()}
         records, pending = {}, {}
         for c, value in indexes.items():
@@ -399,6 +458,8 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
         for i, job in enumerate(figures):
             if job.done() and answer(job) is None and monotonic() + 5 < end:
                 figures[i] = ask(tracked_facts, batches[i], day)
+        estimates = {c: [ask(read_estimate, r, names[c]["earnings"]["period"][:4])
+                         for r in (answer(job) or [])] for c, job in sample.items()}
         wait([j for j in [ndrc, *figures, *feeds.values(), *pending.values()] if j],
              timeout=max(0, end - monotonic()))
         for c, job in pending.items():
@@ -421,6 +482,11 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
                 excerpt = answer(details.get(item["url"]))
                 if excerpt:
                     item["text"] += "　" + excerpt
+        wait([job for jobs in estimates.values() for job in jobs], timeout=max(0, end - monotonic()))
+        for c, jobs in estimates.items():
+            results = [answer(job) for job in jobs if answer(job)]
+            if len(results) >= 2:
+                names[c]["earnings"]["estimates"] = results
         return {c: g for c, g in groups.items() if c in codes or any(r["fresh"] for r in g["items"])}
     finally:
         pool.shutdown(wait=False, cancel_futures=True)

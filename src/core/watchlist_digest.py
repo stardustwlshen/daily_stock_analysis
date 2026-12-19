@@ -21,6 +21,7 @@ from src.core.watchlist_advice import (
 from src.core.watchlist_card import build_cards, literal
 from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optional
+from src.core.watchlist_earnings import annotate, broker_line, explanation
 from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
 from src.core.watchlist_range import evaluate, forecast
@@ -391,6 +392,11 @@ def evidence(row, fact, quote, releases, prev):
     for key, label in (("cash_detail", "经营现金流"), ("balance_detail", "同比核对")):
         if fact.get(key):
             details.append(dict(label=label, text=fact[key]))
+    if fact.get("earnings"):
+        details.append(dict(label="年报与公司预告", text=explanation(fact["earnings"])))
+        note = broker_line(fact["earnings"])
+        if note:
+            details.append(dict(label="盈利预期差", text=note))
     if fact.get("challenge"):
         row["challenge"] = fact["challenge"]
     if quote.get("ma5"):
@@ -532,6 +538,8 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts, ongoing=ongoing)
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
     trial = {}
+    if not replay:
+        annotate(calls, analyses, facts, {code for code, h in ongoing if h == 10})
     if any(facts.get(c, {}).get("research_checked") or facts.get(c, {}).get("research") for c in assessments):
         compare_trials(calls, analyses, assessments)
         trial = rank_trial(eligible, assessments, len(picks))
@@ -576,7 +584,7 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
-              "cash_detail", "balance_detail", "challenge", "report")
+              "cash_detail", "balance_detail", "challenge", "report", "earnings")
     observed = set(codes) | set(names) | {r["code"] for r in screened}
     observed.update(trial.get("revised", []))
     evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}

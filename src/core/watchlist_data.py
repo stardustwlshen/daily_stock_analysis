@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from src.core.watchlist_earnings import annual, comparison
 from src.core.watchlist_financials import TABLES, filing_link, financial_checks
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -97,8 +98,12 @@ def session_detail(code, day, bars):
 def financial(code, day):
     symbol(code)
     data = get(FINANCE, reportName="RPT_LICO_FN_CPD", columns="ALL", filter=f'(SECURITY_CODE="{code}")',
-               sortColumns="REPORTDATE", sortTypes="-1", pageSize=5)["result"]["data"]
-    return dated_fact(code, data, day)
+               sortColumns="REPORTDATE", sortTypes="-1", pageSize=8)["result"]["data"]
+    fact = dated_fact(code, data, day)
+    year = optional(annual, code, data, day)
+    if fact and year:
+        fact["annual"] = year
+    return fact
 
 
 def trailing_eps(code, rows, day, period):
@@ -255,6 +260,25 @@ def statement(kind, codes):
                sortTypes="-1", pageSize=45)["result"]["data"]
 
 
+def earnings_rows(codes, day, guidance):
+    names = ",".join(f'"{c}"' for c in codes if re.fullmatch(r"[036489]\d{5}", c))
+    if not names:
+        return []
+    earliest = date.fromisoformat(day).year - 2
+    query = f"(SECURITY_CODE in ({names}))(REPORT_DATE>='{earliest}-12-31')"
+    if guidance:
+        query += '(PREDICT_FINANCE_CODE="004")'
+    name = "RPT_PUBLIC_OP_NEWPREDICT" if guidance else "RPT_FCI_PERFORMANCEE"
+    payload = get(FINANCE, reportName=name, columns="ALL", filter=query, sortColumns="NOTICE_DATE",
+                  sortTypes="-1", pageSize=150)
+    if payload.get("code") == 9201:
+        return []
+    result = payload["result"]
+    if result["pages"] == 1 and isinstance(result["data"], list):
+        return result["data"]
+    return None
+
+
 def collect(codes, tracked, day, asof, financial_only=()):
     keys = sorted(set(codes) | set(INDICES))
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -265,7 +289,8 @@ def collect(codes, tracked, day, asof, financial_only=()):
         statements = []
         for i in range(0, len(codes), 6):
             batch = codes[i:i+6]
-            statements.append((batch, {k: pool.submit(optional, statement, k, batch, default=[]) for k in TABLES}))
+            statements.append((batch, {k: pool.submit(optional, statement, k, batch, default=[]) for k in TABLES},
+                               [pool.submit(optional, earnings_rows, batch, day, mode) for mode in (True, False)]))
         old = sorted(set(tracked) - set(codes))
         # Beyond the 20-day ranking window only the new financial statement is needed.
         extra = sorted(set(financial_only) - set(old) - set(codes))
@@ -284,9 +309,12 @@ def collect(codes, tracked, day, asof, financial_only=()):
             overview = {"indices": [dict(name=name, **metrics(bars[k], day)) for k, name in INDICES.items()
                                     if "change" in metrics(bars[k], day)]}
         all_facts = {c: job.result() for c, job in facts.items()}
-        for batch, sources in statements:
+        for batch, sources, forecasts in statements:
             tables = {k: job.result() for k, job in sources.items()}
             for c in batch:
+                year = all_facts[c].pop("annual", {})
+                if year:
+                    all_facts[c]["earnings"] = optional(comparison, c, year, *[f.result() for f in forecasts], default={})
                 all_facts[c].update(optional(financial_checks, all_facts[c], c, day, tables, default={}))
         for code, job in intraday.items():
             all_facts[code].update(job.result())

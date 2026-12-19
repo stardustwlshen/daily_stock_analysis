@@ -7,6 +7,7 @@ from statistics import mean, median
 from exchange_calendars.errors import RequestedSessionOutOfBounds
 
 from src.core.watchlist_data import INDEX, TZ, daily, number, optional
+from src.core.watchlist_earnings import summary as earnings_summary
 from src.core.watchlist_evidence import trial_results
 from src.core.watchlist_tracking import RISK, paper
 
@@ -93,7 +94,7 @@ def views(day, row, quote, fact, news):
 def deadlines(calendar, signal):
     session = calendar.date_to_session(signal)
     dates = {}
-    for h in (1, *TERMS):
+    for h in (1, 5, 10, 20, 60):
         try:
             dates[h] = calendar.session_offset(session, h).date().isoformat()
         except RequestedSessionOutOfBounds:
@@ -227,6 +228,9 @@ def bind_delivery(record, receipt):
                 call["check"]["verified"] = True
             if call.get("evidence_line") in lines and call.get("action") == BUY:
                 call["evidence_confirmed"] = True
+            ten = call.get("ten")
+            if ten and ten["line"] in lines and call.get("check", {}).get("verified"):
+                ten["verified"] = True
 
 
 def timely(call, signal, start):
@@ -482,6 +486,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     """Track direction changes separately from the first open trial per security and term."""
     active, due, records, events = {}, [], [], []
     trials = {}
+    busy, ten_due, paired = {}, [], []
     waiting = 0
     screened_waiting = 0
     screened_events = []
@@ -523,6 +528,16 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                         c.setdefault("overlap_of", origin)
                     elif not c.get("overlap_of"):
                         trials[key] = signal, c
+                        trial = c.get("ten") or {}
+                        if (c["term"] == 5 and trial.get("verified") and trial.get("keep") is not None
+                                and busy.get(c["code"], "") <= signal):
+                            end = limits.get(10)
+                            busy[c["code"]] = end or "9999-12-31"
+                            if end and end <= day:
+                                if trial.get("result"):
+                                    paired.append((signal, trial))
+                                else:
+                                    ten_due.append((signal, c, limits[1], end))
             if (c["action"] == BUY and not c.get("result") and not c.get("screened") and not c.get("overlap_of")
                     and (c.get("check") or {}).get("verified") and (not c["due"] or day <= c["due"])):
                 code = c["code"]
@@ -554,6 +569,9 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                 continue
             due.append((signal, c, limits[1]))
     if ongoing is not None:
+        for code, limit in busy.items():
+            if limit > day:
+                ongoing[code, 10] = limit, None
         for key, last in active.items():
             if key[2]:
                 continue
@@ -568,6 +586,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("screened"))
     requests.extend((c["code"], day) for _, c, _ in checkpoints)
     requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("overlap_of"))
+    requests.extend((c["code"], end) for _, c, _, end in reversed(ten_due))
     jobs = list(dict.fromkeys(requests))[:32]
     progress = []
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -590,6 +609,18 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                                            f" · 最大回撤{result['drawdown']:.2f}%")
                 elif not c.get("overlap_of"):
                     events.append(event(signal, c))
+        for signal, c, start, end in ten_due:
+            task = tasks.get((c["code"], end))
+            dates = [s.date().isoformat() for s in calendar.sessions_in_range(start, end)]
+            if task and len(dates) == 10:
+                result = settled_result(dict(c, term=10), task.result() or {}, index, dates)
+                if result:
+                    trial = c["ten"]
+                    trial.update(result=result, scored_on=day)
+                    paired.append((signal, trial))
+                    label = "保留" if trial["keep"] else "跳过"
+                    events.append(f"{signal[5:]} {c['name']} · 10日模拟{label} · 原试买净{result['net']:+.2f}%"
+                                  f" · 超额{result['alpha']:+.2f}个百分点")
         for signal, c, dates in checkpoints:
             task = tasks.get((c["code"], day))
             prices = paper(task.result() or {}, index, dates) if task else None
@@ -608,7 +639,8 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     if screened or screened_waiting or gaps:
         audit.insert(0, f"未入选对照 · 已评{len(screened)}笔 · 跟踪{screened_waiting}笔 · 待补{len(gaps)}笔"
                      " · 只看模型单独拦下的机会，不计入正式建议。汇总只含同日同期限已全部结算的记录。")
+    pending = {s for s, c, _, _ in ten_due if not c["ten"].get("result")}
     return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
                 missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
                 unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced))
-                + list(trial_results(formal, unpriced)))
+                + list(trial_results(formal, unpriced)) + earnings_summary(paired, pending))
