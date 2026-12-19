@@ -104,6 +104,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                                 f"<text_tag color='indigo'>{literal(label)}</text_tag>"))
                 if analysis.get("plan_mark"):
                     focus.append(md(literal(analysis["plan_mark"])))
+                if analysis.get("range_mark"):
+                    focus.append(md(literal(analysis["range_mark"]), "notation"))
                 focus.append(md(" · ".join(literal(t) for t in (
                     pick.get("industry") or "行业待核", pick.get("business") or "主营资料待核"))))
                 if analysis.get("thesis"):
@@ -152,6 +154,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             elements.append(md(f"**{literal(stock['name'])}**　{quote}\n" + info_summary))
             if stock.get("plan_mark"):
                 elements.append(md(literal(stock["plan_mark"])))
+            if stock.get("range_mark"):
+                elements.append(md(literal(stock["range_mark"]), "notation"))
             elements.append(panel(f"查看{literal(stock['name'])}依据",
                                   [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 

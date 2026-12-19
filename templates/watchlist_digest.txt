@@ -17,7 +17,8 @@ A 股收盘观察｜{{ day }}
 我的自选
 {% for s in watch %}
 {{ s.name }}（{{ s.code }}）{% if s.price is number %} {{ '%.2f'|format(s.price) }} 元{% endif %}{% if s.change is number %}，{{ '%+.2f%%'|format(s.change) }}{% endif %}{% if s.valid and s.advice %}｜{{ s.advice }}{% endif %}{% if s.changed %}（上期为{{ s.previous }}）{% endif %}{% if s.hits %} · 入选{{ s.hits|join('、') }}榜{% endif %}
-{% for line in s.plan_lines %}{{ line }}
+{% if s.range_mark %}{{ s.range_mark }}
+{% endif %}{% for line in s.plan_lines %}{{ line }}
 {% endfor %}{% if s.valid %}{{ s.thesis or '本期判断待补。' }}
 {% for d in s.details %}{{ d.label }}　{{ d.text }}
 {% endfor %}{% if s.risk %}风险：{{ s.risk }}
@@ -32,7 +33,8 @@ A 股收盘观察｜{{ day }}
 {{ p.name }}（{{ p.code }}）｜{{ p.original }} · {{ labels[p.strategy] }}第 {{ p.rank }} 名{% if p.price is number %}，收盘 {{ '%.2f'|format(p.price) }} 元{% endif %}
 {{ p.industry or '行业待核' }} · {{ p.business or '主营资料待核' }}
 {% if p.pool is number and p.eligible is number %}{{ p.pool }} 只中有 {{ p.eligible }} 只通过筛选。{% endif %}{{ p.reason }}　{% if p.pe is number %}市盈率 {{ '%.1f'|format(p.pe) }} 倍。{% endif %}{% if p.pb is number %}市净率 {{ '%.2f'|format(p.pb) }} 倍。{% endif %}
-{% for line in p.analysis.plan_lines %}{{ line }}
+{% if p.analysis.range_mark %}{{ p.analysis.range_mark }}
+{% endif %}{% for line in p.analysis.plan_lines %}{{ line }}
 {% endfor %}{% if p.analysis.valid %}{{ p.analysis.thesis or '本期判断待补。' }}
 {% for d in p.analysis.details %}{{ d.label }}　{{ d.text }}
 {% endfor %}{% if p.analysis.risk %}风险：{{ p.analysis.risk }}

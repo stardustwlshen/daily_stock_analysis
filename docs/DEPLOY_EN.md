@@ -446,6 +446,13 @@ Optional manual backfill edits use `reviewed_cards`. Encrypt JSON containing `da
 - Subtract 0.20 percentage points of assumed round-trip costs. A buy succeeds only if net return is positive and beats the benchmark. Track declines avoided and rallies missed for avoid calls, and missed qualifying gains for wait calls. Report separately by horizon and action. Compare equal-weight gross returns of buy and other groups on complete dates with both groups, then weight dates equally. Fewer than ten dates are flagged. Overlapping periods can be correlated.
 - Encrypted receipts add confirmation time and flags for edits and message recovery. No deployment settings, schedule, destination or credentials change. Revert this commit to restore the prior format.
 
+#### Next-session risk and timing
+
+- Use 61 consecutive unadjusted daily bars. For each day take the larger absolute deviation of high or low from the previous close as a fraction of that close. Multiply the latest close by the 49th smallest of 60 deviations to obtain the half-width. Round bounds to cents. This targets roughly 80% full-session coverage. Gaps, corporate actions and news can breach the range. It supplies no directional forecast, price target, stop or profit probability.
+- Only score timely, receipt-matched ranges against the exact following high and low. Show coverage, mean half-width and new breaches separately from paper performance. Suspended and missing sessions stay pending with active lookups for 30 calendar days. Never invent historical ranges.
+- Compare four completed Sina hourly bars with Tencent daily open and close. A discrepancy over CNY 0.006 blocks selection, advice and forecasts. Missing secondary data simply omits intraday context. First-hour volume is compared with the previous 20 opening hours. Include basic EPS excluding nonrecurring items when available.
+- The watchlist workflow defaults to two workers unless `MAX_WORKERS` is set. Set it to 1 if rate limited. Fetch business profiles alongside quotes. Only aggregate `watchlist-timing` seconds for collection, analysis and review/rendering are extracted from the private generation log. No change to scheduling, chat destination, model configuration or intraday notifications.
+
 ### Modify Watchlist
 
 Method 1: Modify repo Secret `STOCK_LIST`

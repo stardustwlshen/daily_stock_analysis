@@ -12,7 +12,8 @@ TERMS = {5: "短线", 20: "波段", 60: "中线"}
 BUY, WAIT, AVOID, NONE = "试买", "观望", "回避", "待核"
 COST = 0.20  # Percentage points per simulated round trip, not an actual brokerage quote.
 VERSION = "v1"
-GUIDE = ("5 / 20 / 60 个交易日，从次日开盘到期末收盘。试买按往返成本 0.20 个百分点估算，"
+GUIDE = ("试买只做模拟，超额表现仍待验证。次日区间取近60日相对前收的最大日内偏离第49小值，覆盖不等于盈利。"
+         "5 / 20 / 60 个交易日，从次日开盘到期末收盘。试买按往返成本 0.20 个百分点估算，"
          "扣费后盈利且跑赢沪深300才算命中。回避看股价是否下跌，观望统计错过的盈利且跑赢机会。同向建议到期前不重复计数。")
 
 
@@ -23,6 +24,8 @@ def views(day, row, quote, fact, news):
 
     if not row.get("valid") or not row.get("risk") or not row.get("watch"):
         return same(NONE, "个股研判、风险或复核条件缺失")
+    if fact.get("price_conflict"):
+        return same(NONE, "两处行情不一致，等待核对")
     if news is None or any(not quote.get(k) for k in ("price", "ma5", "ma20", "ratio", "low")):
         return same(NONE, "行情或公告核查不完整")
     if any(RISK.search(a["title"]) for a in news):
@@ -129,7 +132,7 @@ def bind_delivery(record, receipt):
             yield item
 
     cards = set(strings(receipt.get("cards", [])))
-    for call in record.get("calls", []):
+    for call in record.get("calls", []) + record.get("ranges", []):
         if call.get("mark") in cards and receipt.get("confirmed_at"):
             call["confirmed_at"] = receipt["confirmed_at"]
 

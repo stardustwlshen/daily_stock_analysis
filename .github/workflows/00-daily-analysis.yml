@@ -415,7 +415,7 @@ jobs:
           # 系统配置
           # ==========================================
           LOG_LEVEL: INFO
-          MAX_WORKERS: ${{ vars.MAX_WORKERS || secrets.MAX_WORKERS || '1' }}
+          MAX_WORKERS: ${{ vars.MAX_WORKERS || secrets.MAX_WORKERS || (env.IS_ISSUE == 'true' && '2') || '1' }}
           # 筹码分布：默认 false（云端接口不稳定）；需启用时在 Settings → Variables 添加 ENABLE_CHIP_DISTRIBUTION=true
           ENABLE_CHIP_DISTRIBUTION: ${{ vars.ENABLE_CHIP_DISTRIBUTION || secrets.ENABLE_CHIP_DISTRIBUTION || 'false' }}
           # 实时行情数据源优先级（腾讯有量比且稳定，推荐首选）
@@ -520,6 +520,8 @@ jobs:
               echo "::error::Watchlist generation failed. No report was sent."
               exit 1
             }
+            # Limit telemetry to elapsed seconds. Report contents stay private.
+            grep -E '^watchlist-timing data=[0-9]+[.][0-9] analysis=[0-9]+[.][0-9] review=[0-9]+[.][0-9]$' logs/watchlist-generation.log || true
           elif [ "$MODE" = "market-only" ]; then
             python main.py --market-review $FORCE_RUN_ARG
           elif [ "$MODE" = "stocks-only" ]; then

@@ -34,6 +34,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <p class="meta2">{{ row.business or '主营资料待核' }}</p>
 {% else %}<div class="badge">{{ s.advice or '' }}{% if s.changed %} · 上期{{ s.previous }}{% endif %}{% if s.hits %} · 命中{{ s.hits|join('、') }}{% endif %}</div>{% endif %}
 {% if s.plan %}<div class="reason"><b>{{ s.plan }}</b></div>{% endif %}
+{% if s.range_mark %}<div class="sub">{{ s.range_mark }}</div>{% endif %}
 <div class="tease"><p>{{ s.thesis or '本期个股解读未完成' }}</p>{% if s.spark %}<div class="chartbox"><svg class="chart" viewBox="0 0 114 34" role="img" aria-label="近二十日收盘价走势"><polyline points="{{ s.spark }}" stroke="#287b6d" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>近 20 日收盘</div>{% endif %}</div>
 <div class="handle"></div></summary>
 <div class="inside">{% if new and row.pool and row.eligible %}<p class="sub">{{ labels[row.strategy] }}榜从 {{ row.pool }} 只中筛至 {{ row.eligible }} 只，本股排名第 {{ row.rank }}。</p>{% endif %}

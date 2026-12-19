@@ -51,7 +51,7 @@ def daily(code, day, *, adjusted=False):
     key = symbol(code)
     # Fetch the assessment window through its exact end. Never mix adjustment bases.
     # The benchmark must also cover delayed reviews in the full 180-day history.
-    days, size = (185, 145) if key == INDEX else (150, 115) if adjusted else (95, 85)
+    days, size = (185, 145) if key == INDEX else (150, 115) if adjusted else (120, 85)
     start = date.fromisoformat(day) - timedelta(days=days)
     mode = "qfq" if adjusted else ""
     raw = get(QUOTES, param=f"{key},day,{start},{day},{size},{mode}")["data"][key]
@@ -64,6 +64,32 @@ def daily(code, day, *, adjusted=False):
                 and 0 < low <= min(op, close) <= max(op, close) <= high and vol > 0):
             out[stamp] = (op, close, high, low, vol)
     return dict(sorted(out.items()))
+
+
+def session_detail(code, day, bars):
+    """Use four complete Sina 60-minute bars only after matching the primary daily quote."""
+    if day not in bars:
+        return {}
+    data = get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData",
+               symbol=symbol(code), scale=60, ma="no", datalen=100)
+    days = [d for d in sorted(bars) if d <= day][-21:]
+    if len(days) != 21:
+        return {}
+    rows = {r["day"]: r for r in data if r["day"][:10] in days}
+    times = ("10:30:00", "11:30:00", "14:00:00", "15:00:00")
+    if len(rows) != 84 or any(f"{d} {t}" not in rows for d in days for t in times):
+        return {}
+    first, last = rows[day+" 10:30:00"], rows[day+" 15:00:00"]
+    op, close = bars[day][:2]
+    opening, final, early = float(first["open"]), float(last["close"]), float(first["close"])
+    volumes = [float(rows[d+" 10:30:00"]["volume"]) for d in days]
+    if any(not math.isfinite(v) or v <= 0 for v in [opening, final, early, *volumes]):
+        return {}
+    if abs(opening-op) > .006 or abs(final-close) > .006:
+        return {"price_conflict": True, "session": "新浪与腾讯开收盘数据不一致，暂停新增判断"}
+    relative = volumes[-1] / mean(volumes[:-1])
+    return {"session": f"新浪首小时量为过去20日同时段的 {relative:.2f} 倍，"
+            f"10:30 至收盘 {100*(close/early-1):+.2f}%"}
 
 
 def financial(code, day):
@@ -98,10 +124,11 @@ def dated_fact(code, data, day):
         fields = []
         for k, title, fmt, scale in (("TOTAL_OPERATE_INCOME", "营收", ".2f", 1e8),
                                      ("YSTZ", "同比", "+.1f", 1), ("PARENT_NETPROFIT", "归母净利", ".2f", 1e8),
-                                     ("SJLTZ", "同比", "+.1f", 1), ("WEIGHTAVG_ROE", "加权ROE", ".1f", 1),
+                                     ("SJLTZ", "同比", "+.1f", 1), ("DEDUCT_BASIC_EPS", "扣非每股收益", ".2f", 1),
+                                     ("WEIGHTAVG_ROE", "加权ROE", ".1f", 1),
                                      ("XSMLL", "毛利率", ".1f", 1), ("MGJYXJJE", "每股经营现金流", ".2f", 1)):
             if number(r.get(k)) is not None:
-                unit = "亿元" if scale > 1 else "元" if k == "MGJYXJJE" else "%"
+                unit = "亿元" if scale > 1 else "元" if k in ("MGJYXJJE", "DEDUCT_BASIC_EPS") else "%"
                 if k == "YSTZ":
                     title = "营收同比"
                 if k == "SJLTZ":
@@ -204,11 +231,14 @@ def collect(codes, tracked, day, asof):
         updates = [pool.submit(optional, announcements, group, asof - timedelta(days=7), asof)
                    for group in batches]
         bars = {c: job.result() for c, job in quotes.items()}
+        intraday = {c: pool.submit(optional, session_detail, c, day, bars[c], default={}) for c in codes}
         overview = optional(market, bars, day)
         if not overview:
             overview = {"indices": [dict(name=name, **metrics(bars[k], day)) for k, name in INDICES.items()
                                     if "change" in metrics(bars[k], day)]}
         all_facts = {c: job.result() for c, job in facts.items()}
+        for code, job in intraday.items():
+            all_facts[code].update(job.result())
         for job in reports:
             all_facts.update(job.result())
         # A historical query failure must not block new selections, or imply a clean check.
