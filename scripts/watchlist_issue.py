@@ -234,6 +234,9 @@ def plan(day, mode, *, now=None):
                 if not all(p["code"] in body and p["name"] in body for p in previous["picks"]):
                     previous["published"] = None
             recover_old_views(issue["history"], issue, sent)
+            if previous.get("calls"):
+                from src.core.watchlist_advice import bind_delivery
+                bind_delivery(previous, sent)
         HISTORY.parent.mkdir(parents=True, exist_ok=True)
         HISTORY.write_text(json.dumps(issue["history"]), encoding="utf-8")
         if issue["day"] == day and not preview:

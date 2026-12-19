@@ -1,0 +1,283 @@
+"""Freeze public research calls, then evaluate only what was delivered before the auction."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time
+from statistics import mean
+
+from exchange_calendars.errors import RequestedSessionOutOfBounds
+
+from src.core.watchlist_data import INDEX, TZ, daily, number, optional
+from src.core.watchlist_tracking import RISK, paper
+
+TERMS = {5: "短线", 20: "波段", 60: "中线"}
+BUY, WAIT, AVOID, NONE = "试买", "观望", "回避", "待核"
+COST = 0.20  # Percentage points per simulated round trip, not an actual brokerage quote.
+VERSION = "v1"
+GUIDE = ("5 / 20 / 60 个交易日，从次日开盘到期末收盘。试买按往返成本 0.20 个百分点估算，"
+         "扣费后盈利且跑赢沪深300才算命中。回避看股价是否下跌，观望统计错过的盈利且跑赢机会。同向建议到期前不重复计数。")
+
+
+def views(day, row, quote, fact, news):
+    """One actionable conclusion per term. Missing evidence is not a neutral signal."""
+    def same(action, reason):
+        return {h: (action, reason) for h in TERMS}
+
+    if not row.get("valid") or not row.get("risk") or not row.get("watch"):
+        return same(NONE, "个股研判、风险或复核条件缺失")
+    if news is None or any(not quote.get(k) for k in ("price", "ma5", "ma20", "ratio", "low")):
+        return same(NONE, "行情或公告核查不完整")
+    if any(RISK.search(a["title"]) for a in news):
+        return same(AVOID, "有重大风险披露，先核对原文及影响")
+    period = fact.get("period")
+    growth, cash = number(fact.get("profit_growth")), number(fact.get("cash"))
+    if (not period or not 0 <= (date.fromisoformat(day)-date.fromisoformat(period)).days <= 210
+            or growth is None or cash is None):
+        return same(NONE, "近期财务证据不足")
+    if growth <= -50:
+        return same(AVOID, f"归母净利同比{growth:+.1f}%，待盈利修复")
+    price, fast, slow = quote["price"], quote["ma5"], quote["ma20"]
+    ratio = quote["ratio"]
+    negative = (row.get("decision") == "sell"
+                or any(w in (row.get("advice") or "") for w in ("卖出", "减仓", "回避", "清仓"))
+                or (number(row.get("score")) is not None and row["score"] < 50))
+    if price < min(fast, slow) and ratio > 1 and quote.get("change", 0) < 0:
+        short = AVOID, f"放量下跌且低于两条均线，先看能否收复 {fast:.2f} 元"
+    elif price > max(fast, slow) and ratio > 1 and quote.get("change", 0) > 0:
+        short = BUY, f"放量走强，收盘跌破五日低点 {quote['low']:.2f} 元要复查"
+    else:
+        short = WAIT, f"等收盘高于 {max(fast, slow):.2f} 元且上涨放量"
+    if price < slow and (cash <= 0 or growth < 0):
+        weak = "经营现金流未转正" if cash <= 0 else "归母净利润下降"
+        swing = AVOID, f"低于二十日均价 {slow:.2f} 元，{weak}"
+    elif price > slow and fast > slow and growth > 0 and cash > 0:
+        swing = BUY, f"五日均价高于二十日均价，跌破 {slow:.2f} 元复查"
+    elif cash <= 0 or growth <= 0:
+        swing = WAIT, "等经营现金流转正" if cash <= 0 else "等盈利恢复增长"
+    else:
+        swing = WAIT, f"等股价和五日均价均高于 {slow:.2f} 元"
+    revenue, eps = number(fact.get("revenue_growth")), number(fact.get("trailing_eps"))
+    if cash <= 0 and growth < 0:
+        medium = AVOID, "净利下降且经营现金流未转正"
+    elif cash <= 0:
+        medium = WAIT, "等经营现金流转正，核对回款"
+    elif revenue is None or eps is None:
+        medium = NONE, "营收同比或滚动每股收益缺失"
+    elif min(revenue, growth, eps) <= 0:
+        medium = WAIT, "等收入、利润同步增长且滚动盈利为正"
+    elif price / eps > 25:
+        medium = WAIT, f"估算市盈率 {price/eps:.1f} 倍，超过本规则的 25 倍上限"
+    else:
+        medium = BUY, f"增收增利、经营现金流为正，估算市盈率 {price/eps:.1f} 倍，若盈利转降或现金流转负则复查"
+    result = {5: short, 20: swing, 60: medium}
+    for h, (action, _) in result.items():
+        if action == BUY:
+            if negative:
+                result[h] = WAIT, "模型提示风险，先复核原判断"
+            elif any("问询" in a["title"] or "立案" in a["title"] for a in news):
+                result[h] = WAIT, "近期涉及问询或立案，先核对披露"
+            elif price > slow * 1.10:
+                result[h] = WAIT, "高于二十日均价逾 10%，暂不追涨"
+    return result
+
+
+def deadlines(calendar, signal):
+    session = calendar.date_to_session(signal)
+    dates = {}
+    for h in (1, *TERMS):
+        try:
+            dates[h] = calendar.session_offset(session, h).date().isoformat()
+        except RequestedSessionOutOfBounds:
+            break
+    return dates
+
+
+def propose(day, calendar, codes, analyses, quotes, facts, notices):
+    due = deadlines(calendar, day)
+    proposals = []
+    for c in codes:
+        row = analyses[c]
+        q = quotes.get(c, {})
+        decisions = views(day, row, q, facts.get(c, {}), notices.get(c, []) if notices is not None else None)
+        summary = "　".join(f"{TERMS[h]}{action}" for h, (action, _) in decisions.items())
+        mark = f"{c}　{summary}"
+        lines = []
+        for h, (action, reason) in decisions.items():
+            stamp = due.get(h)
+            when = " · " + stamp[5:] if stamp else ""
+            lines.append(f"{TERMS[h]} {h}日{when} · {action}　{reason}")
+            if action != NONE:
+                proposals.append(dict(code=c, name=row["name"], term=h, action=action, why=reason,
+                                      price=q.get("price"), risk=row.get("risk"), watch=row.get("watch"),
+                                      cost=COST, version=VERSION, mark=mark, due=stamp))
+        row.update(plan=summary, plan_mark=mark, plan_lines=lines)
+    return proposals
+
+
+def bind_delivery(record, receipt):
+    """Use the receipt, not the draft timestamp. Edited deliveries do not validate a draft call."""
+    # Message IDs recovered from history prove the issue was sent but not the exact advice text.
+    if record.get("published") is not True or not receipt or receipt.get("edited") or receipt.get("recovered"):
+        return
+
+    def strings(item):
+        if isinstance(item, dict):
+            for value in item.values():
+                yield from strings(value)
+        elif isinstance(item, list):
+            for value in item:
+                yield from strings(value)
+        elif isinstance(item, str):
+            yield item
+
+    cards = set(strings(receipt.get("cards", [])))
+    for call in record.get("calls", []):
+        if call.get("mark") in cards and receipt.get("confirmed_at"):
+            call["confirmed_at"] = receipt["confirmed_at"]
+
+
+def timely(call, signal, start):
+    try:
+        stamp = datetime.fromisoformat(call["confirmed_at"])
+        if stamp.tzinfo is None:
+            return False
+        local = stamp.astimezone(TZ)
+        return (datetime.combine(date.fromisoformat(signal), time(15), TZ) <= local
+                < datetime.combine(date.fromisoformat(start), time(9, 15), TZ))
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
+def settled_result(call, bars, index, sessions):
+    """Score a fixed-horizon call even when it is later revised. Returns use percentage points."""
+    prices = paper(bars, index, sessions)
+    if not prices:
+        return None
+    gross = prices["return_pct"]
+    net = gross - call["cost"]
+    excess = net - prices["benchmark"]
+    win = net > 1e-9 and excess > 1e-9
+    action = call["action"]
+    if action == BUY:
+        if win:
+            verdict = "命中"
+        elif abs(net) <= 1e-9:
+            verdict = "净收益持平"
+        else:
+            verdict = "亏损" if net < 0 else "盈利但未跑赢"
+    elif action == AVOID:
+        verdict = "避开下跌" if gross < 0 else ("错过上涨" if gross > 0 else "持平")
+    else:
+        verdict = "错过机会" if win else ("避开下跌" if gross < 0 else "未同时盈利并跑赢")
+    return dict(gross=gross, net=net, alpha=excess, benchmark=prices["benchmark"], win=win,
+                verdict=verdict, drawdown=prices["drawdown"], start=sessions[0], end=sessions[-1],
+                open=prices["entry_open"], close=prices["exit_close"])
+
+
+def event(signal, call):
+    r = call["result"]
+    outcome = (f"净{r['net']:+.2f}%，超额{r['alpha']:+.2f}个百分点" if call["action"] == BUY
+               else f"同期股价{r['gross']:+.2f}%")
+    return (f"{signal[5:]}建议 · {call['name']} · {call['term']}日{call['action']} · {r['verdict']} · "
+            f"{r['start'][5:]} 至 {r['end'][5:]} "
+            f"{outcome} · 最大回撤{r['drawdown']:.2f}%｜原依据 {call['why']}")
+
+
+def matched_comparison(records, term, incomplete):
+    """Same signal dates only. Give each complete date equal weight."""
+    groups = {}
+    for stamp, call in records:
+        if call["term"] == term and (stamp, term) not in incomplete:
+            sides = groups.setdefault(stamp, ([], []))
+            sides[0 if call["action"] == BUY else 1].append(call["result"]["gross"])
+    spreads = [mean(buy)-mean(rest) for buy, rest in groups.values() if buy and rest]
+    if spreads:
+        gap = mean(spreads)
+        relation = "领先" if gap > 0 else "落后" if gap < 0 else "持平"
+        return (f"{TERMS[term]}同日对照 · {len(spreads)}期 · 试买组平均{relation}"
+                f"{abs(gap):.2f}个百分点 · 优于观望和回避组{sum(x > 0 for x in spreads)}期"
+                + (" · 样本少" if len(spreads) < 10 else ""))
+    return None
+
+
+def summarize(records, incomplete=()):
+    lines = []
+    for term, title in TERMS.items():
+        contrast = matched_comparison(records, term, incomplete)
+        if contrast:
+            lines.append(contrast)
+        for action in (BUY, AVOID, WAIT):
+            pairs = [(s, c["result"]) for s, c in records if c["term"] == term and c["action"] == action]
+            if not pairs:
+                continue
+            rs = [r for _, r in pairs]
+            n = len(rs)
+            dates = len({s for s, _ in pairs})
+            tag = f"{title}{term}日 · {action} · {dates}期{n}笔"
+            if action == BUY:
+                rate = sum(r["win"] for r in rs)
+                detail = (f"命中{rate}/{n}（{100*rate/n:.0f}%） · 平均净收益{mean(r['net'] for r in rs):+.2f}%"
+                          f" · 平均超额{mean(r['alpha'] for r in rs):+.2f}个百分点"
+                          f" · 最差回撤{min(r['drawdown'] for r in rs):.2f}%")
+            elif action == AVOID:
+                detail = (f"避开下跌{sum(r['gross'] < 0 for r in rs)}/{n}"
+                          f" · 错过上涨{sum(r['gross'] > 0 for r in rs)}次")
+            else:
+                detail = f"错过盈利且跑赢的机会{sum(r['win'] for r in rs)}/{n} · 躲过下跌{sum(r['gross'] < 0 for r in rs)}次"
+            lines.append(f"{tag} · {detail}" + (" · 样本少" if dates < 10 else ""))
+    return lines
+
+
+def adjusted(code, end):
+    return daily(code, end, adjusted=True)
+
+
+def review_calls(history, day, calendar, index, fetch=adjusted):
+    """Only a new or changed direction starts a new episode before its original expiry."""
+    active, due, records, events = {}, [], [], []
+    waiting = 0
+    for signal, record in sorted(history.items()):
+        if signal >= day or record.get("published") is not True or not record.get("calls"):
+            continue
+        limits = deadlines(calendar, signal)
+        if 1 not in limits:
+            waiting += sum(bool(c.get("confirmed_at")) for c in record["calls"])
+            continue
+        for c in record["calls"]:
+            if c.get("version") != VERSION or not timely(c, signal, limits[1]):
+                continue
+            key = c["code"], c["term"]
+            prior = active.get(key)
+            if c.get("repeat"):
+                continue
+            if prior and prior["action"] == c["action"] and (not prior.get("due") or prior["due"] > signal):
+                c["repeat"] = True
+                continue
+            active[key] = c
+            if not c.get("due"):
+                c["due"] = limits.get(c["term"])
+            if not c["due"] or c["due"] > day:
+                waiting += 1
+                continue
+            if c.get("result"):
+                records.append((signal, c))
+                continue
+            due.append((signal, c, limits[1]))
+    # Fetch only maturing exposures, bounded per issue so an outage cannot delay delivery indefinitely.
+    jobs = list(dict.fromkeys((c["code"], c["due"]) for _, c, _ in reversed(due)))[:32]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        tasks = {k: pool.submit(optional, fetch, *k, default={}) for k in jobs}
+        for signal, c, start in due:
+            task = tasks.get((c["code"], c["due"]))
+            if not task:
+                continue
+            sessions = [s.date().isoformat() for s in calendar.sessions_in_range(start, c["due"])]
+            if len(sessions) != c["term"]:
+                continue
+            result = settled_result(c, task.result() or {}, index, sessions)
+            if result:
+                c["result"] = result
+                c["scored_on"] = day
+                records.append((signal, c))
+                events.append(event(signal, c))
+    incomplete = {(signal, c["term"]) for signal, c, _ in due if not c.get("result")}
+    return dict(changes=events, scores=summarize(records, incomplete), waiting=waiting,
+                missing=len(due)-len(events), guide=GUIDE, count=len(records))

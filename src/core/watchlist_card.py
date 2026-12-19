@@ -33,6 +33,8 @@ def analysis_lines(row):
     sections.extend((item["label"], item["text"]) for item in row.get("details", []))
     body = [f"**{literal(label)}**　{literal(value[:150])}" for label, value in sections if value]
     lines = ["\n\n".join(body)] if body else []
+    if row.get("plan_lines"):
+        lines.insert(0, literal("\n".join(row["plan_lines"])))
     for filing in row.get("filings", [])[:2]:
         url = filing["url"].replace("(", "%28").replace(")", "%29")
         lines.append(f"[{literal(filing['title'])}]({url})")
@@ -61,6 +63,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
         if index == 0:
             focus = []
             featured = edition.get("featured") or []
+            grade = edition.get("assessment") or {}
+            if grade.get("changes"):
+                focus.append(md("**建议到期**　" + literal(grade["changes"][0].split("｜")[0])))
             if edition.get("replay"):
                 focus.append(md("历史样报复盘 · 不计入群发成绩", "notation"))
             if featured:
@@ -97,6 +102,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                 analysis = pick["analysis"]
                 focus.append(md(f"**{name}**　{price(pick.get('price'))}　"
                                 f"<text_tag color='indigo'>{literal(label)}</text_tag>"))
+                if analysis.get("plan_mark"):
+                    focus.append(md(literal(analysis["plan_mark"])))
                 focus.append(md(" · ".join(literal(t) for t in (
                     pick.get("industry") or "行业待核", pick.get("business") or "主营资料待核"))))
                 if analysis.get("thesis"):
@@ -143,10 +150,22 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             if stock.get("hits"):
                 info.append("命中" + "、".join(literal(tag) for tag in stock["hits"]))
             elements.append(md(f"**{literal(stock['name'])}**　{quote}\n" + info_summary))
+            if stock.get("plan_mark"):
+                elements.append(md(literal(stock["plan_mark"])))
             elements.append(panel(f"查看{literal(stock['name'])}依据",
                                   [" · ".join(info), *analysis_lines(stock), *source_links(stock["code"])]))
 
         if index == len(chunks) - 1:
+            grade = edition.get("assessment") or {}
+            reviews = grade.get("changes", [])
+            for offset in range(0, len(reviews), 10):
+                batch = reviews[offset:offset+10]
+                elements.append(panel(f"投资建议复盘 · {len(batch)} 笔", [literal("\n\n".join(batch))]))
+            if grade:
+                label = f"建议成绩 · 已评 {grade['count']} 笔 · 跟踪 {grade['waiting']} 笔"
+                if grade["missing"]:
+                    label += f" · 待补 {grade['missing']} 笔"
+                elements.append(panel(label, [literal(s) for s in grade["scores"]]+[grade["guide"]]))
             events = edition.get("events", [])
             active = edition.get("compact", edition.get("active", []))
             for offset in range(0, len(events), 12):
@@ -161,7 +180,7 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             if edition.get("weekly"):
                 elements.append(panel("周五策略成绩单", ["\n".join(edition["weekly"])]))
             elements.append(md(f"[规则榜]({source}) · 超额对比沪深300 · 跟踪强度按行情与公开资料更新，"
-                               "原评为当期模型意见。纸面表现未扣费。", "notation"))
+                               "原评为模型意见。选股跟踪未扣费，建议另计模拟成本。", "notation"))
         weekday = "一二三四五六日"[trade_day.weekday()]
         cards.append({"schema": "2.0", "config": {"width_mode": "default"},
                       "header": {"template": "indigo", "title": {"tag": "plain_text", "content": "A 股收盘观察"},

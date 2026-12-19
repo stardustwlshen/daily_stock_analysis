@@ -73,7 +73,7 @@ def find_receipts(headers, chat, day):
         params["page_token"] = data["page_token"]
 
 
-def deliver(day, cards, headers, chat, now):
+def deliver(day, cards, headers, chat, now, *, recovered=None):
     existing = find_receipts(headers, chat, day)
     receipts = []
     for index, card in enumerate(cards):
@@ -81,6 +81,8 @@ def deliver(day, cards, headers, chat, now):
         old = next((mid for mid, body in existing.items() if marker in body), None)
         if old:
             receipts.append(old)
+            if recovered is not None:
+                recovered.append(old)
             continue
         title = card["header"]["title"]
         title["content"] = "A 股" + marker
@@ -178,8 +180,10 @@ def main():
         return
     if not package:
         refresh_notices(cards, day, datetime.now(TZ))
-    receipts = deliver(day, cards, headers, chat, datetime.now(TZ))
-    seal(RECEIPT, day=day, receipts=receipts, cards=cards)
+    recovered = []
+    receipts = deliver(day, cards, headers, chat, datetime.now(TZ), recovered=recovered)
+    seal(RECEIPT, day=day, receipts=receipts, cards=cards,
+         confirmed_at=datetime.now(TZ).isoformat(), edited=bool(package), recovered=bool(recovered))
     print(f"Verified {len(receipts)} Feishu receipt(s) for {day}")
 
 

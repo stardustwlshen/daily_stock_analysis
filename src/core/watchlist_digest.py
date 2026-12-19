@@ -13,8 +13,9 @@ from uuid import uuid4
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from src.core.watchlist_advice import propose, review_calls
 from src.core.watchlist_card import build_cards
-from src.core.watchlist_data import TZ, collect, metrics, number
+from src.core.watchlist_data import INDEX, TZ, collect, metrics, number
 from src.core.watchlist_tracking import RISK, audit_history, event_lines, original_view, scorecard, stat_line, track_line
 
 
@@ -415,14 +416,18 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
             excluded.append(f"{p['name']} · {p['reason']}。{reason or '本期名额已满'}。")
             continue
         picks.append(dict(p, **snapshot(row)))
+    codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
+    calls = propose(day, calendar, codes, analyses, quotes, facts, notices)
+    assessment = review_calls(history, day, calendar, bars.get(INDEX, {}))
     tracking = audit_history(history, day, fetch, calendar, bars, facts, notices)
     friday = date.fromisoformat(day).weekday() == 4
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
+                   assessment=assessment,
                    asof=asof.strftime("%m-%d %H:%M"), friday=friday,
                    stats=scorecard(tracking) if friday else [])
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
-    codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
-    history[day] = dict(sectors=screening.get("sectors", {}), picks=picks, due=tracking_due(calendar, day),
+    history[day] = dict(calls=[] if replay else calls, sectors=screening.get("sectors", {}),
+                        picks=picks, due=tracking_due(calendar, day),
                         baseline=[{k: p[k] for k in ("code", "name", "strategy", "run_id")} for p in pool],
                         advice={c: analyses[c]["advice"] for c in watch if analyses[c].get("advice")},
                         watch={c: snapshot(analyses[c]) for c in watch}, published=False,
@@ -446,7 +451,7 @@ def main():
     calendar = xcals.get_calendar("XSHG")
     day = get_effective_trading_date("cn").isoformat()
     history = json.loads(STATE.read_text()) if STATE.exists() else {}
-    cutoff = (date.fromisoformat(day) - timedelta(days=120)).isoformat()
+    cutoff = (date.fromisoformat(day) - timedelta(days=180)).isoformat()
     history = {k: v for k, v in history.items() if cutoff <= k < day}
     pool, hits, notes, active, screening = inputs(day, watch, history, calendar)
     fill_business_profiles(pool)

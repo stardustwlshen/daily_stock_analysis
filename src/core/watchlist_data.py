@@ -47,10 +47,15 @@ def symbol(code):
     return ("sh" if code.startswith("6") else "bj" if code[0] in "489" else "sz") + code
 
 
-def daily(code, day):
+def daily(code, day, *, adjusted=False):
     key = symbol(code)
-    start = date.fromisoformat(day) - timedelta(days=95)
-    raw = get(QUOTES, param=f"{key},day,{start},{day},85,")["data"][key]["day"]
+    # Fetch the assessment window through its exact end. Never mix adjustment bases.
+    # The benchmark must also cover delayed reviews in the full 180-day history.
+    days, size = (185, 145) if key == INDEX else (150, 115) if adjusted else (95, 85)
+    start = date.fromisoformat(day) - timedelta(days=days)
+    mode = "qfq" if adjusted else ""
+    raw = get(QUOTES, param=f"{key},day,{start},{day},{size},{mode}")["data"][key]
+    raw = raw["qfqday" if adjusted else "day"]
     out = {}
     for row in raw:
         stamp = date.fromisoformat(row[0]).isoformat()
@@ -66,6 +71,21 @@ def financial(code, day):
     data = get(FINANCE, reportName="RPT_LICO_FN_CPD", columns="ALL", filter=f'(SECURITY_CODE="{code}")',
                sortColumns="REPORTDATE", sortTypes="-1", pageSize=5)["result"]["data"]
     return dated_fact(code, data, day)
+
+
+def trailing_eps(code, rows, day, period):
+    """Indicative EPS only. Use the same security and disclosures known by this date."""
+    known = {r["REPORTDATE"][:10]: r["BASIC_EPS"] for r in rows
+             if r.get("SECURITY_CODE") == code and number(r.get("BASIC_EPS")) is not None
+             and r.get("NOTICE_DATE") and r["REPORTDATE"][:10] <= r["NOTICE_DATE"][:10] <= day
+             and (r.get("UPDATE_DATE") or "")[:10] <= day}
+    if period not in known or period.endswith("12-31"):
+        return known.get(period)
+    prior = str(int(period[:4]) - 1)
+    year, same = prior + "-12-31", prior + period[4:]
+    if year in known and same in known:
+        return known[period] + known[year] - known[same]
+    return None
 
 
 def dated_fact(code, data, day):
@@ -87,7 +107,9 @@ def dated_fact(code, data, day):
                 if k == "SJLTZ":
                     title = "净利同比"
                 fields.append(f"{title}{r[k]/scale:{fmt}}{unit}")
-        return {"period": period, "profit_growth": number(r.get("SJLTZ")), "name": r.get("SECURITY_NAME_ABBR"),
+        return {"period": period, "revenue_growth": number(r.get("YSTZ")),
+                "trailing_eps": trailing_eps(code, data, day, period),
+                "profit_growth": number(r.get("SJLTZ")), "name": r.get("SECURITY_NAME_ABBR"),
                 "industry": r.get("BOARD_NAME"), "cash": number(r.get("MGJYXJJE")),
                 "text": f"{period[:4]}年1–{int(period[5:7])}月累计 " + "，".join(fields) if fields else ""}
     return {}

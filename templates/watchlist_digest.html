@@ -33,9 +33,11 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if new %}<div class="badge">{{ row.original }}　{{ row.reason or labels[row.strategy] }}{% if row.pe is number %}　PE {{ '%.1f'|format(row.pe) }} 倍{% endif %}{% if row.pb is number %}　PB {{ '%.2f'|format(row.pb) }} 倍{% endif %}</div>
 <p class="meta2">{{ row.business or '主营资料待核' }}</p>
 {% else %}<div class="badge">{{ s.advice or '' }}{% if s.changed %} · 上期{{ s.previous }}{% endif %}{% if s.hits %} · 命中{{ s.hits|join('、') }}{% endif %}</div>{% endif %}
+{% if s.plan %}<div class="reason"><b>{{ s.plan }}</b></div>{% endif %}
 <div class="tease"><p>{{ s.thesis or '本期个股解读未完成' }}</p>{% if s.spark %}<div class="chartbox"><svg class="chart" viewBox="0 0 114 34" role="img" aria-label="近二十日收盘价走势"><polyline points="{{ s.spark }}" stroke="#287b6d" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>近 20 日收盘</div>{% endif %}</div>
 <div class="handle"></div></summary>
 <div class="inside">{% if new and row.pool and row.eligible %}<p class="sub">{{ labels[row.strategy] }}榜从 {{ row.pool }} 只中筛至 {{ row.eligible }} 只，本股排名第 {{ row.rank }}。</p>{% endif %}
+{% if s.plan_lines %}{% for line in s.plan_lines %}<p class="line">{{ line }}</p>{% endfor %}{% endif %}
 {% for item in s.details %}<div class="pair"><b>{{ item.label }}</b><div>{{ item.text }}</div></div>{% endfor %}
 <div class="pair risk"><b>主要反证</b><div>{{ s.risk or '本次未取得风险说明。' }}</div></div>
 <div class="reason"><b>下次核对　</b>{{ s.watch or '暂无具体条件。' }}</div>
@@ -82,7 +84,11 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <div class="breadth">跟踪 {{ edition.count_tracking }} 只　·　次日开盘起算　·　超额对比沪深 300</div>
 {% else %}<h1>{{ edition.headline or '自选与发现' }}</h1><div class="breadth">{{ edition.breadth }}</div>{% endif %}</header>
 {% if edition.replay %}<div class="notice">历史样报与公开榜单分列，均不计入正式群报业绩。持有、观望等是当时的意见，今日强度按收盘资料复核。</div>{% endif %}
+{% set grade = edition.assessment %}
+{% if grade and grade.changes %}<details class="history" open><summary><b>建议到期与补录 · {{ grade.changes|length }} 笔</b></summary><div class="inside">{% for change in grade.changes %}<p class="line">{{ change }}</p>{% endfor %}</div></details>{% endif %}
 {% for t in edition.featured %}{{ review(t) }}{% endfor %}
+{% if grade %}<details class="history"><summary><b>建议成绩 · 已评 {{ grade.count }} 笔 · 跟踪 {{ grade.waiting }} 笔{% if grade.missing %} · 待补 {{ grade.missing }} 笔{% endif %} ＋</b></summary>
+<div class="inside">{% for line in grade.scores %}<p class="line">{{ line }}</p>{% endfor %}<p class="sub">{{ grade.guide }}</p></div></details>{% endif %}
 {% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
 {% if edition.events %}<details class="history"><summary><b>节点结算与补录 · {{ edition.events|length }} 项 ＋</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.weekly %}<details class="history"><summary><b>周五策略成绩单 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
@@ -98,7 +104,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% if edition.radar or edition.tape %}<details class="history"><summary>市场与筛选范围 ＋</summary><div class="inside"><p class="sub">{{ edition.tape }}　{{ edition.breadth }}</p><p class="sub">{{ edition.coverage }}　{{ edition.radar }}</p></div></details>{% endif %}
 {% set settled = tracking|reject('in',edition.active)|list %}
 {% if settled %}<details class="history"><summary>已结算 · {{ settled|length }} 笔 ＋</summary><div class="inside">{% for t in settled %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
-<footer>资料截点 {{ edition.asof }}（北京时间） · <a href="{{ source }}">AlphaSift 规则榜</a> · 腾讯证券日线 · 东方财富财报及公告{% if models %} · {{ models|join('、') }}{% endif %}<br>逐日按不复权收盘价计算，回撤按起始开盘价与历次收盘高点计算。T+5、10、20 采用原榜结算。盘后观察不计费用，除权除息可能影响结果。候选仅供研究。</footer>
+<footer>资料截点 {{ edition.asof }}（北京时间） · <a href="{{ source }}">AlphaSift 规则榜</a> · 腾讯证券日线 · 东方财富财报及公告{% if models %} · {{ models|join('、') }}{% endif %}<br>逐日按不复权收盘价计算，回撤按起始开盘价与历次收盘高点计算。T+5、10、20 采用原榜结算。选股表现未扣费，除权除息可能影响结果。建议考核单独采用前复权股价，试买扣模拟费用。仅供研究。</footer>
 </main><script>
 function openStock(){const d=document.getElementById(location.hash.slice(1));if(d&&d.matches('details'))d.open=true}
 window.addEventListener('hashchange',openStock);openStock();
