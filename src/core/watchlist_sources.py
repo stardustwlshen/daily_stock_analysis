@@ -402,6 +402,121 @@ def estimate_candidates(codes, names, history, day):
     return (pending[i:] + pending[:i])[:2]
 
 
+BUSINESS = re.compile("发电量|上网电量|部分经营数据|主要经营数据|主要运营数据|产销快报")
+CORRECTION = re.compile("更正|取消|终止|补充|澄清|修订|预告|预计|预测|风险提示")
+
+
+def operating_metric(code, raw):
+    """Only extract figures with an unambiguous period, accounting scope and unit."""
+    text = re.sub(r"\s", "", raw).replace(",", "").replace("，", ",")
+    if not re.search(r"(?:证券|股票|A\s*股)\s*代码\s*[:：]?\s*" + re.escape(code) + r"(?!\d)", raw[:230]):
+        return ""
+    if CORRECTION.search(text[:100]) or UNSAFE.search(text[:100]):
+        return ""
+    lines = [line.strip().replace(",", "") for line in raw.splitlines()]
+    monthly = re.search(r"(20\d\d年\d{1,2}月)份?(?:产销快报|主要运营数据|主要经营数据)", text[:120])
+    if monthly:
+        period = monthly[1]
+        if code in ("002594", "600104", "601633"):
+            label, offset, name = {"002594": ("新能源汽车", 5, "新能源汽车"), "600104": ("上汽集团整车合计", 6, "整车"),
+                                   "601633": ("总计", 0, "整车")}[code]
+            for line in lines:
+                if not line.startswith(label + " "):
+                    continue
+                cells = line.split()[1:]
+                if len(cells) != (10 if code == "002594" else 12):
+                    continue
+                current, earlier = map(int, cells[offset:offset+2])
+                k = offset + (2 if code == "002594" else 3)
+                cumulative, prior = map(int, cells[k:k+2])
+                if min(current, earlier, prior, cumulative) <= 0:
+                    return ""
+                change = (current / earlier - 1) * 100
+                ytd = (cumulative / prior - 1) * 100
+                if abs(ytd - float(cells[k+2].strip("%"))) < .1:
+                    return f"{period}{name}销量{current:,}辆，同比{change:+.1f}%，年内累计同比{ytd:+.1f}%。"
+        if code == "601088":
+            match = re.search(r"煤炭销售量\s*百万吨\s+([\d.]+)\s+[\d.]+\s+([\d.]+)\s", raw)
+            if match and float(match[2]) > 0:
+                return (f"{period}煤炭销量{match[1]}百万吨，按披露的同期值计算同比"
+                        f"{(float(match[1])/float(match[2])-1)*100:+.1f}%。")
+        if code in ("600029", "601111"):
+            movement = re.search(r"旅客周转量(?:（按收入客公里计）)?同比(增长|上升|下降)([\d.]+)%", text[:650])
+            if movement:
+                return f"{period}旅客周转量同比{movement[1]}{movement[2]}%。"
+    if code == "600995" and "发电行业主营业务收入（万元）" in text:
+        period = re.search(r"(20\d\d年(?:前三季度|半年度|上半年|第一季度|一季度|年度))", text[:110])
+        row = next((line.split() for line in lines if line.startswith("抽水蓄能 ")), [])
+        if period and len(row) == 6 and float(row[4]) > 0:
+            delta = 100 * (float(row[3]) / float(row[4]) - 1)
+            if abs(delta - float(row[5].strip("%"))) < .1:
+                return f"{period[1]}抽水蓄能主营收入{float(row[3])/10000:.2f}亿元，同比{delta:+.2f}%。"
+    if code == "601390" and "新签合同额" in text and "单位：亿元" in text:
+        period = re.search(r"(20\d\d年(?:第三季度|第二季度|第一季度|第四季度))", text[:115])
+        amt = re.search(r"合计\s+/\s+[\d.]+\s+/\s+([\d.]+)\s+([-+\d.]+)%", raw.replace(",", ""))
+        if period and amt:
+            return f"截至{period[1]}末，年内累计新签合同额{amt[1]}亿元，同比{float(amt[2]):+.1f}%。"
+    if code in ("600900", "600011", "600027", "601991"):
+        quantity = re.search(r"(20\d\d年(?:第?[一二三四]季度|前三季度|上半年|半年度|全年|\d{1,2}月\d{1,2}日))"
+                             r"[^。；]{0,45}?(总发电量|上网电量|完成发电量)约?([\d.]+)亿千瓦时,"
+                             r"(?:较上年同期|同比)(减少|增加|下降|上升|增长)约?([\d.]+)%", text[:850])
+        if quantity:
+            period = quantity[1]
+            if period.endswith("日"):
+                period = "截至" + period + "累计"
+            return f"{period}{quantity[2]}{quantity[3]}亿千瓦时，同比{quantity[4]}{quantity[5]}%。"
+    return ""
+
+
+def operating_item(code, row):
+    if CORRECTION.search(row["title"]):
+        return None
+    value = operating_metric(code, read_record(row["id"]))
+    if value:
+        return dict(kind="经营快报", text=value, id=row["id"], date=row["date"], url=row["url"])
+
+
+def revision_pairs(code, day):
+    year = day[:4]
+    if day[5:] <= "04-01":
+        return []
+    records = json.loads(document("https://reportapi.eastmoney.com/report/list", 1_000_000,
+                                  pageSize=100, pageNo=1, code=code, industryCode="*", industry="*",
+                                  rating="*", ratingChange="*", beginTime=year+"-04-01",
+                                  endTime=day, qType=0, p=1))["data"]
+    by_org = {}
+    for r in records:
+        ident, org = r.get("infoCode") or "", r.get("orgCode") or ""
+        if (r.get("stockCode") != code or not re.fullmatch(r"AP\d{12,24}", ident)
+                or not re.fullmatch(r"\d{4,16}", org)):
+            continue
+        stamp = max(date.fromisoformat(r["publishDate"][:10]), datetime.strptime(ident[2:10], "%Y%m%d").date())
+        if year+"-04-01" <= stamp.isoformat() < day:
+            by_org.setdefault(org, {}).setdefault(stamp.isoformat(), []).append(ident)
+    results = []
+    for org, stamps in by_org.items():
+        recent = sorted(stamps, reverse=True)[:2]
+        if len(recent) != 2 or any(len(set(stamps[d])) != 1 for d in recent):
+            continue
+        if (date.fromisoformat(day) - date.fromisoformat(recent[0])).days > 75:
+            continue
+        results.append([dict(id=stamps[d][0], date=d, org=org) for d in recent])
+    return sorted(results, key=lambda pair: pair[0]["date"], reverse=True)[:2]
+
+
+def revision_item(new, old):
+    if (not new or not old or new["org"] != old["org"] or new["date"] <= old["date"]
+            or new["date"][:4] != old["date"][:4] or min(old["value"], new["value"]) <= 0
+            or new["value"] == old["value"]):
+        return None
+    move = "上调" if new["value"] > old["value"] else "下调"
+    delta = abs(100 * (new["value"] / old["value"] - 1))
+    text = (f"同一机构对{new['date'][:4]}年归母净利的预测从{old['date'][5:]}的{old['value']:.2f}亿元"
+            f"{move}至{new['value']:.2f}亿元，变动{delta:.1f}%。")
+    return dict(kind="盈利预测修订", text=text, date=new["date"], id=new["id"],
+                url=f"https://pdf.dfcfw.com/pdf/H3_{new['id']}_1.pdf")
+
+
 def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
     """Bound the fan-out per digest and abandon slow sources independently of the price pipeline."""
     until = min(asof.astimezone(TZ), datetime.combine(date.fromisoformat(day), time.max, TZ))
@@ -439,7 +554,18 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
         feeds = {q: ask(policy_search, q, until) for q in list(queries)[:6]}
         sample = {c: ask(report_sample, c, names[c]["earnings"])
                   for c in estimate_candidates(codes, names, history, day)}
-        wait([*lookup.values(), *sample.values()], timeout=max(0, end - monotonic() - min(14, budget/2)))
+        rotation = [c for c in codes if names[c].get("period") and not names[c].get("price_conflict")]
+        pairs, saved_estimates, operations = {}, {}, {}
+        if rotation:
+            i = date.fromisoformat(day).toordinal() % len(rotation)
+            pairs = {c: ask(revision_pairs, c, day) for c in (rotation[i:] + rotation[:i])[:2]}
+            for stamp, record in sorted(history.items(), reverse=True):
+                if stamp >= day or record.get("published") is not True:
+                    continue
+                for c in pairs:
+                    for value in record.get("financials", {}).get(c, {}).get("revisions", []):
+                        saved_estimates.setdefault((c, value["id"]), value)
+        wait([*lookup.values(), *sample.values(), *pairs.values()], timeout=max(0, end - monotonic() - min(14, budget/2)))
         indexes = {c: answer(job) for c, job in lookup.items()}
         records, pending = {}, {}
         for c, value in indexes.items():
@@ -454,6 +580,15 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
                 pending[c] = ask(record_item, c, row, terms, read_record)
             else:
                 indexes[c] = (value[0], True)
+        for c in codes:
+            rows = (indexes.get(c) or ([],))[0]
+            row = next((r for r in rows if BUSINESS.search(r["title"])), None)
+            if row and len(operations) < 3 and row["id"] not in seen.get(c, set()):
+                operations[c] = ask(operating_item, c, row)
+        updates = {c: answer(job) or [] for c, job in pairs.items()}
+        pending_estimates = {(c, v["id"]): ask(read_estimate, v, day[:4])
+                             for c, batches in updates.items() for pair in batches for v in pair
+                             if (c, v["id"]) not in saved_estimates}
         # Retry a failed public statement batch at most once and only within the same overall budget.
         for i, job in enumerate(figures):
             if job.done() and answer(job) is None and monotonic() + 5 < end:
@@ -482,7 +617,27 @@ def collect_sources(codes, facts, day, asof, history, tracked=(), *, budget=43):
                 excerpt = answer(details.get(item["url"]))
                 if excerpt:
                     item["text"] += "　" + excerpt
-        wait([job for jobs in estimates.values() for job in jobs], timeout=max(0, end - monotonic()))
+        wait([*operations.values(), *pending_estimates.values(),
+              *(job for jobs in estimates.values() for job in jobs)], timeout=max(0, end - monotonic()))
+        for c in codes:
+            item = answer(operations.get(c))
+            rows = [item] if item else []
+            for pair in updates.get(c, []):
+                values = []
+                for entry in pair:
+                    key = c, entry["id"]
+                    val = saved_estimates.get(key) or answer(pending_estimates.get(key))
+                    if val and all(val[k] == entry[k] for k in ("id", "date", "org")):
+                        names[c].setdefault("revisions", []).append(val)
+                        values.append(val)
+                if len(values) == 2:
+                    item = revision_item(*values)
+                    if item and item["id"] not in seen.get(c, set()):
+                        rows.append(item)
+            for item in rows:
+                item["fresh"] = 0 <= (date.fromisoformat(day) - date.fromisoformat(item["date"])).days <= 7
+            if rows:
+                names[c]["business_signals"] = rows
         for c, jobs in estimates.items():
             results = [answer(job) for job in jobs if answer(job)]
             if len(results) >= 2:

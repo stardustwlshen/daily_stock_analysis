@@ -9,6 +9,7 @@ from exchange_calendars.errors import RequestedSessionOutOfBounds
 from src.core.watchlist_data import INDEX, TZ, daily, number, optional
 from src.core.watchlist_earnings import summary as earnings_summary
 from src.core.watchlist_evidence import trial_results
+from src.core.watchlist_risk import early_exit, risk_summary, swing_summary
 from src.core.watchlist_tracking import RISK, paper
 
 TERMS = {5: "短线", 20: "波段", 60: "中线"}
@@ -228,6 +229,9 @@ def bind_delivery(record, receipt):
                 call["check"]["verified"] = True
             if call.get("evidence_line") in lines and call.get("action") == BUY:
                 call["evidence_confirmed"] = True
+            swing = call.get("swing_risk")
+            if swing and swing["line"] in lines and call.get("check", {}).get("verified"):
+                swing["verified"] = True
             ten = call.get("ten")
             if ten and ten["line"] in lines and call.get("check", {}).get("verified"):
                 ten["verified"] = True
@@ -487,6 +491,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     active, due, records, events = {}, [], [], []
     trials = {}
     busy, ten_due, paired = {}, [], []
+    allocations = {}
     waiting = 0
     screened_waiting = 0
     screened_events = []
@@ -529,10 +534,12 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                     elif not c.get("overlap_of"):
                         trials[key] = signal, c
                         trial = c.get("ten") or {}
-                        if (c["term"] == 5 and trial.get("verified") and trial.get("keep") is not None
+                        if (c["term"] == 5 and trial.get("verified")
+                                and (trial.get("keep") is not None or trial.get("risk"))
                                 and busy.get(c["code"], "") <= signal):
                             end = limits.get(10)
                             busy[c["code"]] = end or "9999-12-31"
+                            allocations[c["code"]] = trial
                             if end and end <= day:
                                 if trial.get("result"):
                                     paired.append((signal, trial))
@@ -571,7 +578,7 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     if ongoing is not None:
         for code, limit in busy.items():
             if limit > day:
-                ongoing[code, 10] = limit, None
+                ongoing[code, 10] = limit, allocations[code]
         for key, last in active.items():
             if key[2]:
                 continue
@@ -618,7 +625,10 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
                     trial = c["ten"]
                     trial.update(result=result, scored_on=day)
                     paired.append((signal, trial))
-                    label = "保留" if trial["keep"] else "跳过"
+                    label = "保留" if trial["keep"] else "跳过" if trial["keep"] is False else "经营待核"
+                    if trial.get("risk"):
+                        trial["early"] = early_exit(task.result(), index, dates, c["cost"])
+                        label += f" · 风控模拟投入{trial['risk']['weight']:.0%}"
                     events.append(f"{signal[5:]} {c['name']} · 10日模拟{label} · 原试买净{result['net']:+.2f}%"
                                   f" · 超额{result['alpha']:+.2f}个百分点")
         for signal, c, dates in checkpoints:
@@ -643,4 +653,5 @@ def review_calls(history, day, calendar, index, fetch=adjusted, *, bars=None, fa
     return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
                 missing=len(missing), guide=GUIDE, count=len(formal), screened=audit, alerts=alerts,
                 unchecked=sorted(unchecked), comparison=list(overlap_comparison(records, unpriced))
-                + list(trial_results(formal, unpriced)) + earnings_summary(paired, pending))
+                + list(trial_results(formal, unpriced)) + earnings_summary(paired, pending)
+                + risk_summary(paired, pending) + swing_summary(formal, unpriced))

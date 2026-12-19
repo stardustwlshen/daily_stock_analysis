@@ -24,6 +24,7 @@ from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optiona
 from src.core.watchlist_earnings import annotate, broker_line, explanation
 from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
+from src.core.watchlist_risk import allocate
 from src.core.watchlist_range import evaluate, forecast
 from src.core.watchlist_tracking import RISK, audit_history, event_lines, original_view, scorecard, stat_line, track_line
 
@@ -320,6 +321,12 @@ def followup_codes(history, day, calendar):
             continue
         limits = None
         for call in record.get("calls", []):
+            trial = call.get("ten") or {}
+            if (trial.get("verified") and (trial.get("risk") or {}).get("weight")
+                    and not trial.get("result") and call.get("version") == VERSION):
+                limits = limits or deadlines(calendar, signal)
+                if 1 in limits and timely(call, signal, limits[1]) and limits.get(10, day) > day:
+                    prices.add(call["code"])
             if (call.get("version") != VERSION or call.get("action") != BUY
                     or not (call.get("check") or {}).get("verified") or call.get("repeat") or call.get("result")
                     or call.get("overlap_of")
@@ -538,8 +545,10 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     assessment = review_calls(history, day, calendar, bars.get(INDEX, {}), bars=bars, facts=facts, ongoing=ongoing)
     calls = propose(day, calendar, codes, analyses, quotes, facts, notices, previous, ongoing=ongoing)
     trial = {}
+    risk_note = ""
     if not replay:
         annotate(calls, analyses, facts, {code for code, h in ongoing if h == 10})
+        risk_note = allocate(calls, analyses, facts, bars, bars.get(INDEX, {}), day, ongoing)
     if any(facts.get(c, {}).get("research_checked") or facts.get(c, {}).get("research") for c in assessments):
         compare_trials(calls, analyses, assessments)
         trial = rank_trial(eligible, assessments, len(picks))
@@ -555,6 +564,12 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                 and "20" not in t["results"] and t.get("dates", {}).get(20, day) >= day):
             names.setdefault(t["code"], t["name"])
     updates, notice_ids = changes(day, history, names, facts, notices)
+    for code in codes:
+        items = facts.get(code, {}).get("business_signals")
+        if items:
+            group = facts[code].setdefault("research", dict(code=code, name=analyses[code]["name"],
+                                                            check="", missing=[], items=[]))
+            group["items"].extend(items)
     research = {c: facts[c]["research"] for c in dict.fromkeys(codes + list(names) + trial.get("revised", []))
                 if facts.get(c, {}).get("research")}
     announced = {u.get("url") for u in updates}
@@ -578,13 +593,13 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
         assessment["comparison"].extend(rank_results(history, day, calendar, timely))
     edition = dict(**screening, market=market, excluded=excluded, count=len(pool), replay=replay,
                    assessment=assessment, updates=updates, research=list(research.values()),
-                   asof=asof.strftime("%m-%d %H:%M"), trials=trial_summary(calls) if not replay else "",
+                   asof=asof.strftime("%m-%d %H:%M"), trials="\n".join(filter(None, (trial_summary(calls), risk_note))) if not replay else "",
                    comparison=assessment["comparison"] if weekly else [],
                    stats=scorecard(tracking) if weekly else [])
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
-              "cash_detail", "balance_detail", "challenge", "report", "earnings")
+              "cash_detail", "balance_detail", "challenge", "report", "earnings", "revisions")
     observed = set(codes) | set(names) | {r["code"] for r in screened}
     observed.update(trial.get("revised", []))
     evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}
