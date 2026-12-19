@@ -23,6 +23,7 @@ from src.core.watchlist_changes import changes, pending_alerts
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number, optional
 from src.core import watchlist_horizons as horizons
 from src.core import watchlist_observation as observation
+from src.core import watchlist_paper as paper
 from src.core.watchlist_earnings import annotate, broker_line, explanation
 from src.core.watchlist_evidence import LABELS, assess, rank_results, rank_trial
 from src.core.watchlist_sources import collect_sources, research_brief
@@ -517,7 +518,7 @@ def compare_trials(calls, analyses, assessments):
 
 
 def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, asof,
-            fetch=fetch_day, replay=False, screening=None):
+            fetch=fetch_day, replay=False, screening=None, receipts=None):
     bars, facts, notices, market = data
     screening = screening or {}
     previous = prior(history, day)
@@ -623,6 +624,16 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                    asof=asof.strftime("%m-%d %H:%M"), trials="\n".join(filter(None, (trial_summary(calls), risk_note))) if not replay else "",
                    comparison=assessment["comparison"] if weekly else [],
                    stats=scorecard(tracking) if weekly else [])
+    orders, duel = {}, None
+    if not replay and receipts is not None and day >= paper.FIRST_SESSION:
+        try:
+            orders = paper.freeze(day, calls, bars)
+            duel = paper.close_books(history, day, calendar, bars, receipts)
+            if duel["day"] == day or previous.get("duel", {}).get("n") != paper.DAYS:
+                edition["paper"] = paper.evening(duel, orders)
+        except Exception as exc:
+            logger.warning("Paper comparison deferred (%s)", type(exc).__name__)
+            edition["paper"] = "模拟账户待核，本期不展示未经核验的收益。"
     path = write_report(day, watch, analyses, history, picks, hits, notes, tracking, edition=edition)
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
@@ -644,11 +655,15 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                         watch={c: snapshot(analyses[c]) for c in watch}, published=False,
                         refresh={"codes": codes, "asof": asof.isoformat(),
                                  "seen": [a["id"] for c in codes for a in (notices or {}).get(c, [])]})
+    if not replay and receipts is not None and day >= paper.FIRST_SESSION:
+        history[day]["orders"] = orders
+        if duel:
+            history[day]["duel"] = duel
     return path
 
 
 def main():
-    import exchange_calendars as xcals
+    from src.core.watchlist_calendar import prepare_calendar
     from sqlalchemy.exc import SQLAlchemyError
     from data_provider.base import canonical_stock_code
     from src.config import get_config
@@ -660,7 +675,7 @@ def main():
     cfg = get_config()
     setup_logging("watchlist", cfg.log_dir)
     watch = list(dict.fromkeys(canonical_stock_code(c) for c in cfg.stock_list))
-    calendar = xcals.get_calendar("XSHG")
+    calendar = prepare_calendar(datetime.now(TZ).date())
     day = get_effective_trading_date("cn").isoformat()
     history = json.loads(STATE.read_text()) if STATE.exists() else {}
     cutoff = (date.fromisoformat(day) - timedelta(days=180)).isoformat()
@@ -704,7 +719,10 @@ def main():
                 analyses[canonical_stock_code(result.code)]["filings"] = disclosure_links(result.code, articles)
             except SQLAlchemyError as exc:
                 logger.info("本次检索的公告入口暂缺 (%s)", type(exc).__name__)
-    compose(day, watch, history, calendar, pool, hits, notes, analyses, data, asof, screening=screening)
+    inputs_file = STATE.with_name("paper-input.json")
+    receipts = json.loads(inputs_file.read_text(encoding="utf-8")) if inputs_file.exists() else None
+    compose(day, watch, history, calendar, pool, hits, notes, analyses, data, asof, screening=screening,
+            receipts=receipts)
     STATE.parent.mkdir(parents=True, exist_ok=True)
     temp = STATE.with_suffix(".tmp")
     temp.write_text(json.dumps(history, ensure_ascii=False), encoding="utf-8")

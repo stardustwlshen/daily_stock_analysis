@@ -258,10 +258,34 @@ def archive(day, preview):
     print(f"Sealed {day} report, text and cards.")
 
 
+def stage_experiment(day):
+    """Only the production generator consumes intraday receipts. Never expose keys to analysis."""
+    from src.core.watchlist_paper import DAYS, SIGNALS, previous, sessions
+
+    history = json.loads(HISTORY.read_text(encoding="utf-8")) if HISTORY.exists() else {}
+    state = previous(history, day)
+    path = HISTORY.with_name("paper-input.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    receipts = {}
+    dates = sessions(xcals.get_calendar("XSHG"), state, day)
+    if dates:
+        try:
+            for item in saved_issues(SIGNALS, limit=len(dates)):
+                if item["day"] < dates[0]:
+                    break
+                if item["day"] in dates:
+                    receipts.setdefault(item["day"], item)
+        except Exception as exc:
+            print(f"::warning::Intraday evidence unavailable ({type(exc).__name__}). No unverified adjustment.")
+    path.write_text(json.dumps(receipts), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "archive"])
     args = parser.parse_args()
+    from src.core.watchlist_calendar import prepare_calendar
+    prepare_calendar(datetime.now(TZ).date())
     mode = os.environ["ISSUE_MODE"]
     if args.action == "archive":
         day = date.fromisoformat(os.environ["ISSUE_DAY"]).isoformat()
@@ -275,6 +299,11 @@ def main():
         print(f"Shanghai target: {day or 'market closed'}, local start: {now:%F %T}, "
               f"clock: {os.getenv('SCHEDULE_CRON') or mode}")
     action = plan(day, mode, now=now)
+    if action == "generate" and mode not in ("watchlist-check", "watchlist-discovery"):
+        try:
+            stage_experiment(day)
+        except Exception as exc:
+            print(f"::warning::Paper inputs unavailable ({type(exc).__name__}). Evening issue remains independent.")
     if mode == "watchlist-check":
         if action == "expired":
             print(f"::warning::No draft or receipt for {day}. Live regeneration is unsafe.")

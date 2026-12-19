@@ -117,6 +117,8 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
             featured = edition.get("featured") or []
             if edition.get("trials"):
                 focus.append(md("**今日建议**　" + literal(edition["trials"])))
+            if edition.get("paper"):
+                focus.append(md("**双账户模拟**\n" + literal(edition["paper"])))
             if edition.get("next_day") or edition.get("simulations"):
                 when = edition["next_day"][5:] if edition.get("next_day") else "交易日待核"
                 focus.append(md(f"下次复查 {when} · 放量指超过本期五日均量 · 5 / 20 / 60 日试买仅作模拟", "notation"))

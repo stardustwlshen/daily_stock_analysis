@@ -1,4 +1,7 @@
 A 股收盘观察｜{{ day }}
+{% if edition.paper %}双账户模拟
+{{ edition.paper }}
+{% endif %}
 {% if edition.trials %}今日建议　{{ edition.trials }}
 {% endif %}
 {% if edition.updates %}本期变化

@@ -55,9 +55,9 @@ def authenticate():
         params["page_token"] = data["page_token"]
 
 
-def find_receipts(headers, chat, day):
+def find_receipts(headers, chat, day, *, start_hour=15):
     # Cover a crash after Feishu accepted a card but before its receipt was archived.
-    start = datetime.fromisoformat(day).replace(hour=15, tzinfo=TZ)
+    start = datetime.fromisoformat(day).replace(hour=start_hour, tzinfo=TZ)
     params = {"container_id_type": "chat", "container_id": chat,
               "start_time": int(start.timestamp()), "page_size": 50, "sort_type": "ByCreateTimeDesc"}
     receipts = {}

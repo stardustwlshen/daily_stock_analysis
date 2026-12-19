@@ -121,6 +121,7 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 <div class="breadth">下次复查 {{ edition.next_day or '交易日待核' }}　·　试买仅作模拟</div></header>
 {% if edition.replay %}<div class="notice">历史样报回放 · 量价条件按历史日线逐日重算，候选与往期样报均不计入正式群报业绩。</div>{% endif %}
 {% set grade = edition.assessment %}
+{% if edition.paper %}<div class="notice" style="white-space:pre-line"><b>双账户模拟</b>　{{ edition.paper }}</div>{% endif %}
 {% if edition.trials %}<div class="notice"><b>今日建议</b>　{{ edition.trials }}</div>{% endif %}
 {% macro update(u) %}<article><b>{{ u.title }}</b>{% if u.url %}<a href="{{ u.url }}">{{ u.text }}</a>{% else %}{{ u.text }}{% endif %}
 {% if u.question %}<p class="ask">{{ u.question }}</p>{% endif %}</article>{% endmacro %}
