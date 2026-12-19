@@ -92,6 +92,8 @@ summary,.sheet{padding:18px 22px}.price{font:600 19px ui-monospace,monospace}.pr
 {% for t in edition.featured %}{{ review(t) }}{% endfor %}
 {% if grade %}<details class="history"><summary><b>建议成绩 · 已评 {{ grade.count }} 笔 · 跟踪 {{ grade.waiting }} 笔{% if grade.missing %} · 待补 {{ grade.missing }} 笔{% endif %} ＋</b></summary>
 <div class="inside">{% for line in grade.scores %}<p class="line">{{ line }}</p>{% endfor %}<p class="sub">{{ grade.guide }}</p></div></details>{% endif %}
+{% if grade and grade.screened %}<details class="history"><summary><b>模型筛掉的机会 ＋</b></summary>
+<div class="inside">{% for line in grade.screened %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.compact %}<details class="history"><summary><b>{{ '公开榜单回放' if edition.replay else '其他往期记录' }} · {{ edition.compact|length }} 笔 ＋</b></summary><div class="inside">{% for t in edition.compact %}{{ review(t,true) }}{% endfor %}</div></details>{% endif %}
 {% if edition.events %}<details class="history"><summary><b>节点结算与补录 · {{ edition.events|length }} 项 ＋</b></summary><div class="inside">{% for event in edition.events %}<p class="line">{{ event }}</p>{% endfor %}</div></details>{% endif %}
 {% if edition.weekly %}<details class="history"><summary><b>周五策略成绩单 ＋</b></summary><div class="inside">{% for line in edition.weekly %}<p class="line">{{ line }}</p>{% endfor %}</div></details>{% endif %}

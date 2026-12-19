@@ -13,6 +13,8 @@ A 股收盘观察｜{{ day }}
 建议成绩｜已评 {{ grade.count }} 笔，跟踪 {{ grade.waiting }} 笔，待补 {{ grade.missing }} 笔
 {% for line in grade.changes + grade.scores %}{{ line }}
 {% endfor %}{{ grade.guide }}
+{% for line in grade.screened %}{{ line }}
+{% endfor %}
 {% endif %}
 我的自选
 {% for s in watch %}

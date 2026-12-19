@@ -13,9 +13,16 @@ TERMS = {5: "短线", 20: "波段", 60: "中线"}
 BUY, WAIT, AVOID, NONE = "试买", "观望", "回避", "待核"
 COST = 0.20  # Percentage points per simulated round trip, not an actual brokerage quote.
 VERSION = "v1"
+MODEL_REJECTION = "复核偏谨慎"
 GUIDE = ("试买只做模拟，超额表现仍待验证。次日区间取近60日相对前收的最大日内偏离第49小值，覆盖不等于盈利。"
          "5 / 20 / 60 个交易日，从次日开盘到期末收盘。试买按往返成本 0.20 个百分点估算，"
          "扣费后盈利且跑赢沪深300才算命中。回避看股价是否下跌，观望统计错过的盈利且跑赢机会。同向建议到期前不重复计数。")
+
+
+def model_caution(row):
+    return (row.get("decision") == "sell"
+            or any(w in (row.get("advice") or "") for w in ("卖出", "减仓", "回避", "清仓"))
+            or (number(row.get("score")) is not None and row["score"] < 50))
 
 
 def views(day, row, quote, fact, news):
@@ -40,9 +47,7 @@ def views(day, row, quote, fact, news):
         return same(AVOID, f"归母净利同比{growth:+.1f}%，待盈利修复")
     price, fast, slow = quote["price"], quote["ma5"], quote["ma20"]
     ratio = quote["ratio"]
-    negative = (row.get("decision") == "sell"
-                or any(w in (row.get("advice") or "") for w in ("卖出", "减仓", "回避", "清仓"))
-                or (number(row.get("score")) is not None and row["score"] < 50))
+    negative = model_caution(row)
     if price < min(fast, slow) and ratio > 1 and quote.get("change", 0) < 0:
         short = AVOID, f"放量下跌且低于两条均线，先看能否收复 {fast:.2f} 元"
     elif price > max(fast, slow) and ratio > 1 and quote.get("change", 0) > 0:
@@ -115,6 +120,16 @@ def comparisons(day, row, quote, fact, news, decisions):
     return tags
 
 
+def screened_out(day, calendar, code, row, quote, fact, news):
+    """Freeze only the horizons that would have qualified without the model objection."""
+    decisions = views(day, row, quote, fact, news)
+    tags = comparisons(day, row, quote, fact, news, decisions)
+    due = deadlines(calendar, day)
+    return [dict(code=code, name=row["name"], term=h, due=due.get(h), cost=COST, version=VERSION,
+                 action=WAIT, screened=True, veto_model=tag["veto_model"])
+            for h, tag in tags.items() if tag.get("veto_model")]
+
+
 def propose(day, calendar, codes, analyses, quotes, facts, notices, previous=None):
     due = deadlines(calendar, day)
     old = {(c["code"], c["term"]): c["action"] for c in (previous or {}).get("calls", [])
@@ -161,7 +176,7 @@ def bind_delivery(record, receipt):
             yield item
 
     cards = set(strings(receipt.get("cards", [])))
-    for call in record.get("calls", []) + record.get("ranges", []):
+    for call in record.get("calls", []) + record.get("ranges", []) + record.get("screened", []):
         if call.get("mark") in cards and receipt.get("confirmed_at"):
             call["confirmed_at"] = receipt["confirmed_at"]
 
@@ -257,9 +272,11 @@ def comparison_scores(records, incomplete):
         for c in calls:
             stocks.setdefault(c["code"], []).append(c["result"]["alpha"])
         alpha = mean(c["result"]["alpha"] for c in calls)
+        net = mean(c["result"]["net"] for c in calls)
         line = (f"对照 · {label}的{term}日试买 · {dates}期{len(stocks)}股{len(calls)}笔"
                 f" · 若买入，净亏{sum(c['result']['net'] < -1e-9 for c in calls)}笔"
-                f"、盈利且跑赢{sum(c['result']['win'] for c in calls)}笔 · 平均超额{alpha:+.2f}个百分点")
+                f"、盈利且跑赢{sum(c['result']['win'] for c in calls)}笔"
+                f" · 平均净收益{net:+.2f}% · 平均超额{alpha:+.2f}个百分点")
         if len(stocks) > 1:
             top = max(stocks, key=lambda code: sum(stocks[code]))
             rest = mean(c["result"]["alpha"] for c in calls if c["code"] != top)
@@ -305,18 +322,24 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
     """Only a new or changed direction starts a new episode before its original expiry."""
     active, due, records, events = {}, [], [], []
     waiting = 0
+    screened_waiting = 0
+    screened_events = []
     checkpoints = []
     for signal, record in sorted(history.items()):
-        if signal >= day or record.get("published") is not True or not record.get("calls"):
+        if signal >= day or record.get("published") is not True:
+            continue
+        observations = record.get("calls", []) + record.get("screened", [])
+        if not observations:
             continue
         limits = deadlines(calendar, signal)
         if 1 not in limits:
-            waiting += sum(bool(c.get("confirmed_at")) for c in record["calls"])
+            waiting += sum(bool(c.get("confirmed_at")) for c in record.get("calls", []))
+            screened_waiting += sum(bool(c.get("confirmed_at")) for c in record.get("screened", []))
             continue
-        for c in record["calls"]:
+        for c in observations:
             if c.get("version") != VERSION or not timely(c, signal, limits[1]):
                 continue
-            key = c["code"], c["term"]
+            key = c["code"], c["term"], bool(c.get("screened"))
             prior = active.get(key)
             if c.get("repeat"):
                 continue
@@ -327,6 +350,9 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
             if not c.get("due"):
                 c["due"] = limits.get(c["term"])
             if not c["due"] or c["due"] > day:
+                if c.get("screened"):
+                    screened_waiting += 1
+                    continue
                 waiting += 1
                 if c["term"] == 60 and c["action"] == BUY:
                     dates = calendar.sessions_in_range(limits[1], day)
@@ -337,8 +363,9 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
                 records.append((signal, c))
                 continue
             due.append((signal, c, limits[1]))
-    # Due calls always have priority over optional, non-scoring interim marks.
-    requests = [(c["code"], c["due"]) for _, c, _ in reversed(due)]
+    # Give delivered calls priority, then screened observations, then interim marks.
+    requests = [(c["code"], c["due"]) for _, c, _ in reversed(due) if not c.get("screened")]
+    requests.extend((c["code"], c["due"]) for _, c, _ in reversed(due) if c.get("screened"))
     requests.extend((c["code"], day) for _, c, _ in checkpoints)
     jobs = list(dict.fromkeys(requests))[:32]
     progress = []
@@ -356,7 +383,12 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
                 c["result"] = result
                 c["scored_on"] = day
                 records.append((signal, c))
-                events.append(event(signal, c))
+                if c.get("screened"):
+                    screened_events.append(f"{signal[5:]} {c['name']} · {c['veto_model']}未选 · {c['term']}日"
+                                           f" · 若买入净{result['net']:+.2f}% · 超额{result['alpha']:+.2f}个百分点"
+                                           f" · 最大回撤{result['drawdown']:.2f}%")
+                else:
+                    events.append(event(signal, c))
         for signal, c, dates in checkpoints:
             task = tasks.get((c["code"], day))
             prices = paper(task.result() or {}, index, dates) if task else None
@@ -365,6 +397,13 @@ def review_calls(history, day, calendar, index, fetch=adjusted):
                 progress.append(f"{signal[5:]} {c['name']} · 中线试买第{len(dates)}/60日 · 未结算"
                                 f" · 暂估净{net:+.2f}% · 超额{net-prices['benchmark']:+.2f}个百分点"
                                 f" · 最大回撤{prices['drawdown']:.2f}%")
-    incomplete = {(signal, c["term"]) for signal, c, _ in due if not c.get("result")}
-    return dict(changes=events, scores=progress + summarize(records, incomplete), waiting=waiting,
-                missing=len(due)-len(events), guide=GUIDE, count=len(records))
+    formal = [(s, c) for s, c in records if not c.get("screened")]
+    screened = [(s, c) for s, c in records if c.get("screened")]
+    missing = [(s, c["term"]) for s, c, _ in due if not c.get("result") and not c.get("screened")]
+    gaps = [(s, c["term"]) for s, c, _ in due if not c.get("result") and c.get("screened")]
+    audit = screened_events + list(comparison_scores(screened, set(gaps)))
+    if screened or screened_waiting or gaps:
+        audit.insert(0, f"未入选对照 · 已评{len(screened)}笔 · 跟踪{screened_waiting}笔 · 待补{len(gaps)}笔"
+                     " · 只看模型单独拦下的机会，不计入正式建议。汇总只含同日同期限已全部结算的记录。")
+    return dict(changes=events, scores=progress + summarize(formal, set(missing)), waiting=waiting,
+                missing=len(missing), guide=GUIDE, count=len(formal), screened=audit)

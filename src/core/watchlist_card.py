@@ -180,6 +180,9 @@ def build_cards(day, watch, picks, notes, tracking, labels, source, *, edition=N
                 if grade["missing"]:
                     label += f" · 待补 {grade['missing']} 笔"
                 elements.append(panel(label, [literal(s) for s in grade["scores"]]+[grade["guide"]]))
+            screened = grade.get("screened", [])
+            for offset in range(0, len(screened), 12):
+                elements.append(panel("模型筛掉的机会", [literal(s) for s in screened[offset:offset+12]]))
             events = edition.get("events", [])
             active = edition.get("compact", edition.get("active", []))
             for offset in range(0, len(events), 12):

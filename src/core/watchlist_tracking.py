@@ -234,6 +234,26 @@ def range_check(close, pick):
             "收盘突破原区间上沿" if close > pick["ceiling"] else "收盘仍在原区间内")
 
 
+def selection_gap(cohort, horizon):
+    """Compare equal-weight lists only when the actual review changed a comparable universe."""
+    pools = {True: {}, False: {}}
+    windows = set()
+    for row in cohort:
+        code = row.get("code")
+        pool = pools[row["baseline"]]
+        ev = row["results"][horizon]
+        if not code or code in pool or not ev.get("entry_date") or not ev.get("exit_date"):
+            return None
+        windows.add((ev["entry_date"], ev["exit_date"]))
+        pool[code] = ev["return_pct"]
+    raw, kept = pools[True], pools[False]
+    if len(windows) != 1 or not kept or not kept.keys() < raw.keys():
+        return None
+    if any(abs(raw[c] - kept[c]) > .01 for c in kept):
+        return None
+    return mean(kept.values()) - mean(raw.values())
+
+
 def scorecard(rows):
     """Use the same complete cohorts. Never count pending outcomes, simulations or unconfirmed issues."""
     stats = []
@@ -246,6 +266,10 @@ def scorecard(rows):
                    and {r["baseline"] for r in g} == {True, False}]
         if not cohorts:
             continue
+        gaps = [gap for g in cohorts if (gap := selection_gap(g, k)) is not None]
+        if gaps:
+            stats.append(dict(h=k, label="复核相对初筛", days=len(gaps), gap=mean(gaps),
+                              ahead=sum(x > 1e-9 for x in gaps), median=median(gaps)))
         for label in ("原始初筛", "复核入选", "沪深300"):
             group = [r["results"][k] for g in cohorts for r in g if r["baseline"] == (label == "原始初筛")]
             values = [v["return_pct"] if label != "沪深300" else
@@ -314,6 +338,10 @@ def event_lines(r):
 
 
 def stat_line(s):
+    if "gap" in s:
+        return (f"T+{s['h']} {s['label']} · 名单有变化的{s['days']}期中领先{s['ahead']}期"
+                f" · 按期等权平均差{s['gap']:+.2f}个百分点 · 中位差{s['median']:+.2f}个百分点"
+                + (" · 样本少" if s["days"] < 10 else ""))
     line = (f"T+{s['h']} {s['label']} · {s['days']}期/{s['n']}笔 · 胜率{s['win']:.0f}% · "
             f"均值{s['avg']:+.2f}% · 中位{s['median']:+.2f}% · 超额{s['alpha']:+.2f}个百分点")
     if s["payoff"] is not None:

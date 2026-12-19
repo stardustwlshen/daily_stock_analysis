@@ -15,8 +15,8 @@ from uuid import uuid4
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from src.core.watchlist_advice import propose, review_calls
-from src.core.watchlist_card import build_cards
+from src.core.watchlist_advice import MODEL_REJECTION, model_caution, propose, review_calls, screened_out
+from src.core.watchlist_card import build_cards, literal
 from src.core.watchlist_data import INDEX, TZ, collect, metrics, number
 from src.core.watchlist_range import evaluate, forecast
 from src.core.watchlist_tracking import RISK, audit_history, event_lines, original_view, scorecard, stat_line, track_line
@@ -402,9 +402,8 @@ def reject(p, row, quote, fact, releases):
         return f"归母净利同比{fact['profit_growth']:+.1f}%，触发盈利风险筛查"
     if not all(row.get(k) for k in ("valid", "thesis", "risk", "watch")):
         return "个股证据或跟踪条件不足"
-    if (row.get("decision") == "sell" or re.search(r"卖出|减仓|回避|清仓", row.get("advice") or "")
-            or (number(row.get("score")) is not None and row["score"] < 50)):
-        return "复核偏谨慎"
+    if model_caution(row):
+        return MODEL_REJECTION
     return ""
 
 
@@ -429,14 +428,21 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
                 f"{i * 6},{31-28*(v-min(seq))/spread:.1f}" for i, v in enumerate(seq))
         evidence(analyses.setdefault(c, dict(code=c, name=c, valid=False)), facts.get(c, {}),
                  quotes.get(c, {}), (notices or {}).get(c, []), last.get(c, {}))
-    picks, excluded = [], []
+    picks, excluded, screened = [], [], []
     for p in pool:
         c = p["code"]
         row = analyses[c]
-        reason = reject(p, row, quotes.get(c, {}), facts.get(c, {}),
-                        None if notices is None else notices.get(c, []))
+        news = None if notices is None else notices.get(c, [])
+        reason = reject(p, row, quotes.get(c, {}), facts.get(c, {}), news)
         if reason or len(picks) >= 3:
-            excluded.append(f"{p['name']} · {p['reason']}。{reason or '本期名额已满'}。")
+            text = f"{p['name']} · {p['reason']}。{reason or '本期名额已满'}。"
+            if reason == MODEL_REJECTION and len(picks) < 3 and c not in watch and not replay:
+                checks = screened_out(day, calendar, c, row, quotes[c], facts[c], news)
+                if checks:
+                    terms = "/".join(str(r["term"]) for r in checks)
+                    text = f"{c}　{text}{checks[0]['veto_model']}未选，{terms}日后对照。"
+                    screened.extend(dict(r, mark=literal(text)) for r in checks)
+            excluded.append(text)
             continue
         picks.append(dict(p, **snapshot(row)))
     codes = list(dict.fromkeys(watch + [p["code"] for p in picks]))
@@ -454,8 +460,10 @@ def compose(day, watch, history, calendar, pool, hits, notes, analyses, data, as
     # Preserve the inputs actually available at issue time, even if vendors later restate them.
     fields = ("period", "notice", "cash", "cash_ttm", "profit_growth", "revenue_growth", "trailing_eps",
               "cash_detail", "balance_detail", "challenge", "report")
-    evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in codes}
+    observed = set(codes) | {r["code"] for r in screened}
+    evidence_at_issue = {c: {k: v for k, v in facts.get(c, {}).items() if k in fields} for c in sorted(observed)}
     history[day] = dict(calls=[] if replay else calls, ranges=[] if replay else ranges,
+                        screened=screened,
                         financials={} if replay else evidence_at_issue,
                         sectors=screening.get("sectors", {}),
                         picks=picks, due=tracking_due(calendar, day),
